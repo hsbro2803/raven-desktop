@@ -1,0 +1,70 @@
+# ==========================================================
+#  Raven Desktop — git ignore
+#  Правило: в репозитории только исходники и документы.
+#  Модели, сборки, личные данные и кэши — никогда.
+# ==========================================================
+
+# --- личные данные пользователя Raven (никогда не коммитим) ---
+app/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+settings.json
+raven.log
+*.log
+attachments/
+artifacts/
+screenshots/
+tts_cache/
+edge-profile/
+
+# --- бинарные артефакты моделей и весов ---
+*.gguf
+*.gguf.*
+*.safetensors
+*.ckpt
+*.pt
+*.bin
+*.onnx
+*.bak
+*.bak2
+models/
+embedding-models/
+whisper-models/
+vision-models/
+vision-models-qwen25vl-old/
+piper/
+ir_v14_lora/
+ir_v15_lora/
+unsloth_compiled_cache/
+checkpoint-*/
+
+# --- результат сборки (пересобирается из src/) ---
+app/
+_build/
+build/
+dist/
+*.spec
+
+# --- Python ---
+.venv/
+.venv-*/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- ОС и редакторы ---
+Thumbs.db
+Desktop.ini
+.DS_Store
+.idea/
+.vscode/
+
+# --- исключения из исключений: лёгкие исходные ассеты ---
+!src/assets/*.png
+!src/assets/*.ico

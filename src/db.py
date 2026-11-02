@@ -1,0 +1,498 @@
+# -*- coding: utf-8 -*-
+"""Хранилище Raven: разговоры, сообщения, долговременная память, настройки."""
+import json
+import sqlite3
+import threading
+import time
+import uuid
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS conversations (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL DEFAULT 'Новый диалог',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+    id TEXT PRIMARY KEY,
+    conversation_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    stopped INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (conversation_id) REFERENCES conversations (id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages (conversation_id, created_at);
+CREATE TABLE IF NOT EXISTS memories (
+    id TEXT PRIMARY KEY,
+    content TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id TEXT,
+    conversation_id TEXT,
+    vote INTEGER NOT NULL,
+    note TEXT DEFAULT '',
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reminders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    text TEXT NOT NULL,
+    at REAL,
+    every TEXT DEFAULT '',
+    fired INTEGER DEFAULT 0,
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS usermeta (
+    key TEXT PRIMARY KEY,
+    value TEXT
+);
+"""
+
+# миграция: колонка source у памяти (manual | auto | model)
+SCHEMA2 = """
+CREATE TABLE IF NOT EXISTS feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message_id TEXT NOT NULL,
+    conversation_id TEXT NOT NULL,
+    up INTEGER NOT NULL,
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reminders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    text TEXT NOT NULL,
+    due_at REAL NOT NULL,
+    repeat_min INTEGER NOT NULL DEFAULT 0,
+    done INTEGER NOT NULL DEFAULT 0
+);
+"""
+_MIGRATIONS = [
+    "ALTER TABLE memories ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'",
+    "ALTER TABLE conversations ADD COLUMN summary TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE conversations ADD COLUMN summarized_until REAL NOT NULL DEFAULT 0",
+    "ALTER TABLE conversations ADD COLUMN titled INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE memories ADD COLUMN kind TEXT NOT NULL DEFAULT 'fact'",
+    "ALTER TABLE memories ADD COLUMN conf REAL NOT NULL DEFAULT 0.8",
+    "ALTER TABLE memories ADD COLUMN hits INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE memories ADD COLUMN last_used REAL NOT NULL DEFAULT 0",
+    "ALTER TABLE conversations ADD COLUMN folder TEXT NOT NULL DEFAULT 'general'",
+]
+
+DEFAULT_SETTINGS = {
+    "system_prompt": (
+        "Ты — I.R. (Intelligent Resource), интеллект личного ассистента Raven. "
+        "Ты работаешь полностью локально на компьютере пользователя. "
+        "Отвечай на языке пользователя (по умолчанию — русский), по делу и дружелюбно, без воды. "
+        "Форматируй ответы в Markdown, код оформляй в блоки с указанием языка."
+    ),
+    "temperature": 0.5,
+    "top_p": 0.95,
+    "n_ctx": 8192,
+    "n_predict": 2048,
+    "gpu_mode": "auto",  # auto | gpu | cpu
+    "thinking": False,   # размышления Qwen3 (дольше, но глубже)
+    "model_path": "",    # пусто — авто-поиск в models/
+    # ---- волна 1 ----
+    "auto_tts": False,                       # озвучивать ответы автоматически
+    "tts_voice": "Microsoft Irina Desktop",  # голос SAPI
+    "tts_engine": "auto",                    # авто | sapi | piper
+    "tts_rate": 0,                           # скорость речи (-10..10)
+    "background": "blob",                    # blob | particles | off
+    "tray": True,                            # жить в трее при закрытии окна
+    "stt_lang": "ru",                        # язык распознавания речи
+    "stt_model": "base",                     # tiny | base | small (точнее, но медленнее)
+    # ---- волна 2: мозг ----
+    "agent_tools": True,                     # инструменты агента (tool-calling)
+    "agent_roots": "",                       # разрешённые корни для файлов, через ;
+    "auto_memory": True,                     # авто-извлечение фактов из диалогов
+    "knowledge_inject": True,                # подмешивать знания к вопросу
+    "cloud_enabled": False,                  # гибридный мозг
+    "openrouter_key": "",                    # ключ OpenRouter (локально)
+    "cloud_model": "anthropic/claude-3.5-haiku",
+    "router_mode": "local",                  # local | cloud | auto
+    # ---- волна 4: живость ----
+    "autostart": False,                      # запускать Raven вместе с Windows
+    "wake_filter": False,                    # в голосовом режиме ждать слово «Рэйвен»
+    # ---- волна 6: платформа ----
+    "platform_key": "",                      # ключ локального OpenAI-совместимого API
+    # ---- волна 10: мелочи ----
+    "persona": "ir",                         # ir | coder | writer | operator
+    "private_mode": False,                   # сессия без следа (переключается в шапке)
+    # ---- волна 8: двери наружу ----
+    "tg_token": "",                          # токен Telegram-бота (@BotFather)
+    "tg_enabled": False,                     # включён ли бот
+    "tg_allowed_users": "",                  # доп. username/id через запятую (пусто = только первый)
+    "mcp_servers": "[]",                     # [{"name":"...","command":"..."}]
+    "tg_api_base": "",                       # переопределение Bot API (для тестов)
+    # ---- волна 11: руки ----
+    "hands_enabled": True,                   # управление мышью/клавиатурой (с подтверждением)
+    # ---- волна 12: рутины ----
+    "briefing_city": "",                     # город для утреннего брифинга (open-meteo)
+    # ---- волна 14: нативное окно (RavenWindow.exe) ----
+    "native_window": True,
+    # ---- волна 16: русская речь ----
+    "stt_engine": "auto",                    # auto | whisper | gigaam
+}
+
+
+class Store:
+    def __init__(self, data_dir: Path):
+        self.data_dir = Path(data_dir)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.db_path = self.data_dir / "raven.db"
+        self.settings_path = self.data_dir / "settings.json"
+        self._lock = threading.Lock()
+        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA foreign_keys=ON")
+        self._conn.executescript(SCHEMA)
+        try:
+            self._conn.executescript(SCHEMA2)
+        except Exception:
+            pass
+        for sql in _MIGRATIONS:
+            try:
+                self._conn.execute(sql)
+            except sqlite3.OperationalError:
+                pass  # уже есть
+        self._conn.commit()
+
+    # ---------- разговоры ----------
+    def list_conversations(self):
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT c.id, c.title, c.updated_at, COUNT(m.id), "
+                "COALESCE(c.folder, 'general') "
+                "FROM conversations c LEFT JOIN messages m ON m.conversation_id = c.id "
+                "GROUP BY c.id ORDER BY c.updated_at DESC"
+            ).fetchall()
+        return [
+            {"id": r[0], "title": r[1], "updated_at": r[2], "message_count": r[3],
+             "folder": r[4]}
+            for r in rows
+        ]
+
+    def create_conversation(self, title="Новый диалог"):
+        cid = uuid.uuid4().hex[:12]
+        now = time.time()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO conversations (id, title, created_at, updated_at, titled) "
+                "VALUES (?,?,?,?,0)",
+                (cid, title, now, now),
+            )
+            self._conn.commit()
+        return {"id": cid, "title": title, "updated_at": now, "message_count": 0}
+
+    def rename_conversation(self, cid, title):
+        with self._lock:
+            self._conn.execute(
+                "UPDATE conversations SET title=?, updated_at=? WHERE id=?",
+                (title, time.time(), cid),
+            )
+            self._conn.commit()
+
+    def delete_conversation(self, cid):
+        with self._lock:
+            self._conn.execute("DELETE FROM messages WHERE conversation_id=?", (cid,))
+            self._conn.execute("DELETE FROM conversations WHERE id=?", (cid,))
+            self._conn.commit()
+
+    def get_conv_field(self, cid, field):
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT {field} FROM conversations WHERE id=?", (cid,)).fetchone()
+        return row[0] if row else None
+
+    def set_conv_summary(self, cid, summary, until_ts):
+        with self._lock:
+            self._conn.execute(
+                "UPDATE conversations SET summary=?, summarized_until=? WHERE id=?",
+                (summary, until_ts, cid))
+            self._conn.commit()
+
+    def mark_titled(self, cid):
+        with self._lock:
+            self._conn.execute(
+                "UPDATE conversations SET titled=1 WHERE id=?", (cid,))
+            self._conn.commit()
+
+    def touch_conversation(self, cid):
+        with self._lock:
+            self._conn.execute(
+                "UPDATE conversations SET updated_at=? WHERE id=?", (time.time(), cid)
+            )
+            self._conn.commit()
+
+    # ---------- сообщения ----------
+    def add_message(self, cid, role, content, stopped=False):
+        mid = uuid.uuid4().hex[:12]
+        now = time.time()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO messages (id, conversation_id, role, content, created_at, stopped) "
+                "VALUES (?,?,?,?,?,?)",
+                (mid, cid, role, content, now, int(stopped)),
+            )
+            self._conn.commit()
+        return {"id": mid, "conversation_id": cid, "role": role,
+                "content": content, "created_at": now, "stopped": stopped}
+
+    def get_messages(self, cid):
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, role, content, created_at, stopped FROM messages "
+                "WHERE conversation_id=? ORDER BY created_at", (cid,)
+            ).fetchall()
+        return [{"id": r[0], "role": r[1], "content": r[2],
+                 "created_at": r[3], "stopped": bool(r[4])} for r in rows]
+
+    def delete_messages_after(self, cid, created_at):
+        """Удалить сообщения позже указанного момента (для «Перегенерировать»)."""
+        with self._lock:
+            self._conn.execute(
+                "DELETE FROM messages WHERE conversation_id=? AND created_at>?",
+                (cid, created_at),
+            )
+            self._conn.commit()
+
+    # ---------- память ----------
+    def list_memories(self, limit=40, kind=None):
+        with self._lock:
+            if kind:
+                rows = self._conn.execute(
+                    "SELECT id, content, created_at, source, kind, conf, hits FROM memories "
+                    "WHERE kind=? ORDER BY created_at DESC LIMIT ?", (kind, limit)
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT id, content, created_at, source, kind, conf, hits FROM memories "
+                    "ORDER BY created_at DESC LIMIT ?", (limit,)
+                ).fetchall()
+        return [{"id": r[0], "content": r[1], "created_at": r[2],
+                 "source": r[3] if len(r) > 3 else "manual",
+                 "kind": r[4] if len(r) > 4 else "fact",
+                 "conf": r[5] if len(r) > 5 else 0.8,
+                 "hits": r[6] if len(r) > 6 else 1} for r in rows]
+
+    def add_memory(self, content, source="manual", kind="fact", conf=0.8):
+        mid = uuid.uuid4().hex[:12]
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO memories (id, content, created_at, source, kind, conf, hits) "
+                "VALUES (?,?,?,?,?,?,1)",
+                (mid, content, time.time(), source, kind, conf),
+            )
+            self._conn.commit()
+        return {"id": mid, "content": content, "source": source, "kind": kind}
+
+    def bump_memory(self, mid):
+        with self._lock:
+            self._conn.execute(
+                "UPDATE memories SET hits=hits+1, last_used=?, conf=MIN(0.99, conf+0.02) "
+                "WHERE id=?", (time.time(), mid))
+            self._conn.commit()
+
+    def find_memory_by_text(self, text):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id FROM memories WHERE content=?", (text,)).fetchone()
+        return row[0] if row else None
+
+    def export_dialogue_pairs(self):
+        """Пары (вопрос, ответ) из всех диалогов — сырьё для датасета I.R. V14."""
+        with self._lock:
+            convs = self._conn.execute(
+                "SELECT id, title FROM conversations ORDER BY created_at"
+            ).fetchall()
+            pairs = []
+            for cid, title in convs:
+                msgs = self._conn.execute(
+                    "SELECT role, content FROM messages WHERE conversation_id=? "
+                    "ORDER BY created_at", (cid,),
+                ).fetchall()
+                question = None
+                for role, content in msgs:
+                    if role == "user":
+                        question = content
+                    elif role == "assistant" and question:
+                        if len(question.strip()) > 3 and len(content.strip()) > 3:
+                            pairs.append({"conversation": title,
+                                          "instruction": question, "output": content})
+                        question = None
+        return pairs
+
+    def delete_memory(self, mid):
+        with self._lock:
+            self._conn.execute("DELETE FROM memories WHERE id=?", (mid,))
+            self._conn.commit()
+
+    def search_messages(self, like, limit=25):
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT m.conversation_id, c.title, m.role, m.content "
+                "FROM messages m JOIN conversations c ON c.id = m.conversation_id "
+                "WHERE m.content LIKE ? ORDER BY m.created_at DESC LIMIT ?",
+                (like, limit)).fetchall()
+        return [{"conversation_id": r[0], "title": r[1], "role": r[2],
+                 "snippet": r[3][:160]} for r in rows]
+
+    def set_conv_folder(self, cid, folder):
+        with self._lock:
+            self._conn.execute(
+                "UPDATE conversations SET folder=? WHERE id=?", (folder, cid))
+            self._conn.commit()
+
+    def backup_to(self, dest_path):
+        """Безопасная копия базы (SQLite backup API) — для полного бэкапа."""
+        import sqlite3
+        dest = sqlite3.connect(str(dest_path))
+        try:
+            self._conn.backup(dest)
+        finally:
+            dest.close()
+
+    # ---------- фидбэк ▲▼ ----------
+    def add_feedback(self, mid, cid, up):
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO feedback (message_id, conversation_id, up, created_at) "
+                "VALUES (?,?,?,?)", (mid, cid, int(up), time.time()))
+            self._conn.commit()
+
+    def has_feedback(self, mid):
+        with self._lock:
+            r = self._conn.execute(
+                "SELECT COUNT(*) FROM feedback WHERE message_id=?", (mid,)).fetchone()
+        return bool(r[0])
+
+    def add_xp(self, n):
+        st = self.load_settings()
+        st["_xp"] = int(st.get("_xp", 0)) + int(n)
+        self.settings_path.write_text(
+            json.dumps(st, ensure_ascii=False, indent=2), "utf-8")
+        return st["_xp"]
+
+    # ---------- напоминания ----------
+    def reminders_list(self, include_done=False):
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, text, due_at, repeat_min, done FROM reminders "
+                + ("" if include_done else "WHERE done=0 ")
+                + "ORDER BY due_at").fetchall()
+        return [{"id": r[0], "text": r[1], "due_at": r[2],
+                 "repeat_min": r[3], "done": r[4]} for r in rows]
+
+    def reminders_add(self, text, due_at, repeat_min=0):
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO reminders (text, due_at, repeat_min) VALUES (?,?,?)",
+                (text, due_at, repeat_min))
+            self._conn.commit()
+        return {"id": cur.lastrowid, "text": text, "due_at": due_at,
+                "repeat_min": repeat_min}
+
+    def reminders_mark_done(self, rid):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT repeat_min, due_at FROM reminders WHERE id=?", (rid,)).fetchone()
+            if row and row[0]:
+                self._conn.execute(
+                    "UPDATE reminders SET due_at=? WHERE id=?",
+                    (time.time() + row[0] * 60, rid))
+            else:
+                self._conn.execute(
+                    "UPDATE reminders SET done=1 WHERE id=?", (rid,))
+            self._conn.commit()
+
+    # ---------- meta / XP ----------
+    def get_meta(self, key, default=""):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value FROM usermeta WHERE key=?", (key,)).fetchone()
+        return row[0] if row else default
+
+    def set_meta(self, key, value):
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO usermeta (key, value) VALUES (?,?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, str(value)))
+            self._conn.commit()
+
+    # ---------- обратная связь ----------
+    def add_feedback(self, message_id, cid, vote, note=""):
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO feedback (message_id, conversation_id, vote, note, created_at) "
+                "VALUES (?,?,?,?,?)",
+                (message_id, cid, vote, note, time.time()))
+            self._conn.commit()
+
+    def feedback_stats(self):
+        with self._lock:
+            up = self._conn.execute("SELECT COUNT(*) FROM feedback WHERE vote=1").fetchone()[0]
+            dn = self._conn.execute("SELECT COUNT(*) FROM feedback WHERE vote=-1").fetchone()[0]
+        return {"up": up, "down": dn}
+
+    # ---------- напоминания ----------
+    def reminders_list(self):
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, text, at, every, fired FROM reminders "
+                "ORDER BY COALESCE(at, created_at) DESC").fetchall()
+        return [{"id": r[0], "text": r[1], "at": r[2], "every": r[3],
+                 "fired": bool(r[4])} for r in rows]
+
+    def reminders_add(self, text, at=None, every=""):
+        with self._lock:
+            cur = self._conn.execute(
+                "INSERT INTO reminders (text, at, every, created_at) VALUES (?,?,?,?)",
+                (text, at, every, time.time()))
+            self._conn.commit()
+        return {"id": cur.lastrowid, "text": text, "at": at, "every": every}
+
+    def reminders_delete(self, rid):
+        with self._lock:
+            self._conn.execute("DELETE FROM reminders WHERE id=?", (rid,))
+            self._conn.commit()
+
+    def reminders_due(self, now=None):
+        now = now or time.time()
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, text, at, every, fired FROM reminders "
+                "WHERE fired=0 AND at IS NOT NULL AND at<=?", (now,)).fetchall()
+        return [{"id": r[0], "text": r[1], "at": r[2], "every": r[3]} for r in rows]
+
+    def reminders_mark_fired(self, rid, next_at=None):
+        with self._lock:
+            if next_at:
+                self._conn.execute(
+                    "UPDATE reminders SET at=?, fired=0 WHERE id=?", (next_at, rid))
+            else:
+                self._conn.execute(
+                    "UPDATE reminders SET fired=1 WHERE id=?", (rid,))
+            self._conn.commit()
+
+    # ---------- настройки ----------
+    def load_settings(self):
+        data = dict(DEFAULT_SETTINGS)
+        if self.settings_path.exists():
+            try:
+                data.update(json.loads(self.settings_path.read_text("utf-8")))
+            except Exception:
+                pass
+        return data
+
+    def save_settings(self, updates):
+        data = self.load_settings()
+        for key in DEFAULT_SETTINGS:
+            if key in updates:
+                data[key] = updates[key]
+        self.settings_path.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2), "utf-8"
+        )
+        return data

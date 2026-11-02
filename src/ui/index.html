@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Raven</title>
+<link rel="icon" href="/favicon.ico">
+<link rel="stylesheet" href="/vendor/highlight-theme.css">
+<link rel="stylesheet" href="/vendor/katex.min.css">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="jsErrorBanner" style="display:none;position:fixed;top:0;left:0;right:0;
+  z-index:9999;background:var(--err,#c0392b);color:#fff;padding:6px 14px;font-size:13px;"></div>
+
+<canvas id="bg"></canvas>
+
+<div id="app" class="app">
+
+  <!-- ======= Боковая панель ======= -->
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">
+      <svg class="brand-hex" viewBox="0 0 64 64" aria-hidden="true">
+        <polygon class="hex-frame" points="32,3 57,17.5 57,46.5 32,61 7,46.5 7,17.5"/>
+        <polygon class="hex-core" points="32,18 43.3,24.5 43.3,37.5 32,44 20.7,37.5 20.7,24.5"/>
+      </svg>
+      <div class="brand-text">
+        <span class="brand-name">RAVEN</span>
+        <span class="brand-sub">личный ассистент</span>
+      </div>
+    </div>
+
+    <button class="btn-new" id="btnNew">＋ Новый диалог</button>
+
+    <input class="search" id="search" type="search" placeholder="Поиск по диалогам…" autocomplete="off">
+
+    <nav class="conv-list" id="convList"></nav>
+
+    <div class="sidebar-foot">
+      <button class="foot-btn" id="btnMemory" title="Долговременная память">
+        <span class="ico">◈</span> Память
+      </button>
+      <button class="foot-btn" id="btnSettings" title="Настройки">
+        <span class="ico">⚙</span> Настройки
+      </button>
+    </div>
+  </aside>
+
+  <!-- ======= Основная область ======= -->
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-avatar" id="avatarSlot" title="I.R."></div>
+      <div class="brain-chip" id="brainChip" title="Состояние мозга">
+        <span class="dot" id="statusDot"></span>
+        <span class="brain-name">I.R.</span>
+        <span class="brain-state" id="brainState">запуск…</span>
+      </div>
+      <div class="topbar-spacer"></div>
+      <button class="icon-btn" id="btnPrivate" title="Приватный режим — диалог не сохраняется">🕶</button>
+      <div class="health" id="healthDots" title="Состояние системы">
+        <span class="hdot" id="hdBrain" title="Мозг"></span>
+        <span class="hdot" id="hdDisk" title="Диск"></span>
+        <span class="hdot" id="hdRam" title="Память"></span>
+        <span class="hdot" id="hdBase" title="Знания"></span>
+      </div>
+      <button class="icon-btn" id="btnKnowledge" title="База знаний">▤</button>
+      <button class="icon-btn" id="btnNest" title="Гнездо артефактов">⬡</button>
+      <button class="icon-btn" id="btnTodo" title="Дела и напоминания">⏰</button>
+      <button class="icon-btn" id="btnProject" title="Открыть папку проекта">📂</button>
+      <button class="icon-btn" id="btnWake" title="Спящий режим: ждать «Рэйвен» из трея">🌙</button>
+      <button class="icon-btn" id="btnMenu" title="Меню">⋮</button>
+      <div class="menu hidden" id="menu">
+        <button id="miExportMd">Экспорт диалога → Markdown</button>
+        <button id="miExportJson">Экспорт диалога → JSON</button>
+        <button id="miBackup">⭳ Бэкап всего (ZIP)</button>
+        <button id="miBriefing">☀ Утренний брифинг</button>
+        <button id="miAb">⚖ A/B: локальная vs облако</button>
+        <hr>
+        <button id="miOpenBrowser">Открыть в браузере</button>
+        <button id="miAbout">О программе</button>
+        <hr>
+        <button id="miExit" class="danger">Выход</button>
+      </div>
+    </header>
+
+    <section class="chat" id="chat">
+      <div class="welcome" id="welcome">
+        <svg class="welcome-hex" viewBox="0 0 64 64" aria-hidden="true">
+          <polygon class="hex-frame" points="32,3 57,17.5 57,46.5 32,61 7,46.5 7,17.5"/>
+          <polygon class="hex-core" points="32,18 43.3,24.5 43.3,37.5 32,44 20.7,37.5 20.7,24.5"/>
+        </svg>
+        <h1>Raven</h1>
+        <p class="welcome-sub">Мозг — <b>I.R.</b>, работает локально на вашем компьютере</p>
+        <div class="chips">
+          <button class="chip" data-q="Расскажи, что ты умеешь?">Что ты умеешь?</button>
+          <button class="chip" data-q="Объясни простыми словами, как работает нейросеть.">Объясни, как работает нейросеть</button>
+          <button class="chip" data-q="Помоги составить план дня на завтра.">Составь план дня</button>
+          <button class="chip" data-q="Напиши функцию на Python для сортировки списка словарей по ключу.">Напиши код на Python</button>
+        </div>
+      </div>
+      <div class="messages" id="messages"></div>
+    </section>
+
+    <footer class="composer">
+      <div class="composer-box">
+        <button class="mic" id="btnAttach" title="Прикрепить файл">📎</button>
+        <input type="file" id="fileInput" multiple class="hidden">
+        <button class="mic" id="btnMemo" title="Диктофон — голосовая заметка в память">⏺</button>
+        <button class="mic" id="btnMic" title="Голосовой ввод">🎤</button>
+        <textarea id="input" rows="1" placeholder="Напишите I.R. сообщение…  (Enter — отправить, Shift+Enter — новая строка)"></textarea>
+        <button class="send voice" id="btnVoice" title="Голосовой режим: говорите — I.R. слушает и отвечает вслух">🎧</button>
+        <button class="send" id="btnSend" title="Отправить">➤</button>
+        <button class="send stop hidden" id="btnStop" title="Остановить">■</button>
+      </div>
+      <div class="attach-chips hidden" id="attachChips"></div>
+      <div class="composer-meta" id="composerMeta"></div>
+    </footer>
+  </main>
+
+  <!-- ======= Панель памяти ======= -->
+  <aside class="memory-panel hidden" id="memoryPanel">
+    <div class="panel-head">
+      <h2>◈ Память I.R.</h2>
+      <button class="icon-btn" id="btnMemoryClose">✕</button>
+    </div>
+    <p class="panel-hint">Факты, которые I.R. учитывает в каждом диалоге.</p>
+    <div class="memory-add">
+      <input id="memoryInput" type="text" placeholder="Например: меня зовут Алексей" autocomplete="off">
+      <button id="btnMemoryAdd">Запомнить</button>
+      <button id="btnMemoryGraph" title="3D-граф памяти">🕸</button>
+      <button id="btnMemoryConsolidate" title="Слить почти-дубли памяти">🧹</button>
+    </div>
+    <div class="memory-list" id="memoryList"></div>
+  </aside>
+
+  <!-- ======= Граф памяти ======= -->
+  <div class="overlay hidden" id="graphOverlay">
+    <div class="graph-head">
+      <b>🕸 Граф памяти Raven</b>
+      <span id="graphStats"></span>
+      <button class="icon-btn" id="btnGraphClose">✕</button>
+    </div>
+    <canvas id="graphCanvas" style="width:100%;height:100%;display:block"></canvas>
+  </div>
+
+  <!-- ======= Гнездо артефактов ======= -->
+  <aside class="memory-panel hidden" id="nestPanel">
+    <div class="panel-head">
+      <h2>⬡ Гнездо артефактов</h2>
+      <button class="icon-btn" id="btnNestClose">✕</button>
+    </div>
+    <p class="panel-hint">Всё, что I.R. создал в этом диалоге: сцены, мелодии, файлы.</p>
+    <div class="memory-list" id="nestList"></div>
+    <button class="btn-new" id="btnNestZip">⭳ Скачать всё ZIP</button>
+  </aside>
+
+  <!-- ======= База знаний ======= -->
+  <aside class="memory-panel hidden" id="knowledgePanel">
+    <div class="panel-head">
+      <h2>▤ База знаний</h2>
+      <button class="icon-btn" id="btnKnowledgeClose">✕</button>
+    </div>
+    <p class="panel-hint" id="knowledgeStatus">Документы, которые I.R. читает при ответах.</p>
+    <label class="btn-new upload">
+      ＋ Добавить файл (txt, md, pdf, код…)
+      <input type="file" id="knowledgeFile" multiple hidden
+             accept=".txt,.md,.json,.csv,.py,.js,.ts,.html,.css,.log,.xml,.yaml,.yml,.pdf">
+    </label>
+    <div class="memory-list" id="knowledgeList"></div>
+  </aside>
+</div>
+
+<!-- ======= Оверлеи ======= -->
+<div class="overlay" id="loadingOverlay">
+  <div class="overlay-card">
+    <svg class="hex-loader" viewBox="0 0 64 64" aria-hidden="true">
+      <polygon class="hex-frame" points="32,3 57,17.5 57,46.5 32,61 7,46.5 7,17.5"/>
+      <polygon class="hex-core" points="32,18 43.3,24.5 43.3,37.5 32,44 20.7,37.5 20.7,24.5"/>
+    </svg>
+    <h2 id="loadingTitle">Пробуждаю I.R.…</h2>
+    <p id="loadingDetail">Загрузка модели в память</p>
+  </div>
+</div>
+
+<div class="overlay hidden" id="errorOverlay">
+  <div class="overlay-card">
+    <h2>⚠ I.R. не смог проснуться</h2>
+    <p id="errorDetail"></p>
+    <button class="btn-new retry" id="btnRetry">Попробовать снова</button>
+  </div>
+</div>
+
+<div class="overlay hidden" id="settingsOverlay">
+  <div class="settings-card">
+    <div class="panel-head">
+      <h2>⚙ Настройки</h2>
+      <button class="icon-btn" id="btnSettingsClose">✕</button>
+    </div>
+    <p class="panel-hint" id="stXpLine"></p>
+    <label>Характер (системный промпт I.R.)
+      <textarea id="stSystem" rows="5"></textarea>
+    </label>
+    <div class="grid2">
+      <label>Температура: <span id="stTempVal"></span>
+        <input type="range" id="stTemp" min="0" max="1.5" step="0.05">
+      </label>
+      <label>Длина ответа (токены)
+        <input type="number" id="stNPredict" min="128" max="8192" step="128">
+      </label>
+      <label>Контекст
+        <select id="stCtx">
+          <option value="4096">4 096</option>
+          <option value="8192">8 192</option>
+          <option value="16384">16 384</option>
+          <option value="32768">32 768</option>
+        </select>
+      </label>
+      <label>Режим мозга
+        <select id="stGpu">
+          <option value="auto">Авто (GPU, запас CPU)</option>
+          <option value="gpu">Только GPU</option>
+          <option value="cpu">Только CPU</option>
+        </select>
+      </label>
+    </div>
+    <label>Размышления I.R.
+      <select id="stThinking">
+        <option value="off">Выключены — мгновенные ответы</option>
+        <option value="on">Включены — думает вслух (глубже, медленнее)</option>
+        <option value="auto">Авто — под задачу (код → думает, «как дела?» → нет)</option>
+      </select>
+    </label>
+    <label class="check-row">
+      <input type="checkbox" id="stWake">
+      <span>В голосовом режиме ждать слово «Рэйвен» (иначе отвечает на любую фразу)</span>
+    </label>
+    <hr class="sep">
+    <h3 class="st-h">Голос</h3>
+    <div class="grid2">
+      <label>Голос озвучки
+        <select id="stVoice"></select>
+      </label>
+      <label>Движок озвучки
+        <select id="stTtsEngine">
+          <option value="auto">Авто (Piper, если установлен)</option>
+          <option value="piper">Piper — голос Irina (естественный)</option>
+          <option value="sapi">SAPI — системный голос</option>
+        </select>
+      </label>
+      <label>Скорость речи: <span id="stRateVal">0</span>
+        <input type="range" id="stRate" min="-5" max="5" step="1">
+      </label>
+    </div>
+    <label class="check-row">
+      <input type="checkbox" id="stAutoTts">
+      <span>Озвучивать ответы I.R. автоматически</span>
+    </label>
+    <h3 class="st-h">Внешний вид и окно</h3>
+    <div class="grid2">
+      <label>Фон
+        <select id="stBg">
+          <option value="blob">Жидкий блоб</option>
+          <option value="particles">Искры</option>
+          <option value="off">Выключен</option>
+        </select>
+      </label>
+      <label>При закрытии окна
+        <select id="stTray">
+          <option value="1">Жить в трее</option>
+          <option value="0">Завершать работу</option>
+        </select>
+      </label>
+    </div>
+    <hr class="sep">
+    <h3 class="st-h">Инструменты и память</h3>
+    <label class="check-row">
+      <input type="checkbox" id="stAgent">
+      <span>Инструменты агента — I.R. может читать файлы, считать и выполнять действия (опасные — с подтверждением)</span>
+    </label>
+    <label class="check-row">
+      <input type="checkbox" id="stHands">
+      <span>«Руки» — I.R. может управлять мышью и клавиатурой (каждое действие — с подтверждением)</span>
+    </label>
+    <label>Персона
+      <select id="stPersona">
+        <option value="ir">I.R. — обычный ассистент</option>
+        <option value="coder">Разработчик — код первым</option>
+        <option value="writer">Редактор — живой язык</option>
+        <option value="operator">Оператор — только команды</option>
+      </select>
+    </label>
+    <label>Разрешённые папки для файлов (через ;; пусто — весь профиль пользователя)
+      <input type="text" id="stRoots" placeholder="C:\Users\atela\Documents;L:\проекты">
+    </label>
+    <label>Город для утреннего брифинга (пусто — без погоды)
+      <input type="text" id="stBriefingCity" placeholder="Москва">
+    </label>
+    <div class="grid2">
+      <label class="check-row">
+        <input type="checkbox" id="stAutoMem">
+        <span>Авто-память: извлекать факты из диалогов</span>
+      </label>
+      <label class="check-row">
+        <input type="checkbox" id="stKnowInject">
+        <span>Подмешивать знания к ответам</span>
+      </label>
+    </div>
+    <hr class="sep">
+    <h3 class="st-h">Облачный мозг (OpenRouter)</h3>
+    <div class="grid2">
+      <label>Режим
+        <select id="stRouter">
+          <option value="local">Только локально (I.R.)</option>
+          <option value="cloud">Только облако</option>
+          <option value="auto">Авто: сложное → облако</option>
+        </select>
+      </label>
+      <label>Модель облака
+        <select id="stCloudModel"></select>
+      </label>
+    </div>
+    <label>Ключ OpenRouter (хранится локально; пусто — оставить как есть)
+      <input type="password" id="stKey" placeholder="sk-or-v1-…" autocomplete="off">
+    </label>
+    <p class="panel-hint" id="stKeyHint"></p>
+    <hr class="sep">
+    <h3 class="st-h">Telegram-бот</h3>
+    <p class="panel-hint" id="stTgHint">Личный бот: тот же мозг, память и знания — с телефона.
+      Токен от @BotFather. Без списка разрешённых первым отвечает только владелец.</p>
+    <div class="grid2">
+      <label>Токен бота
+        <input type="password" id="stTgToken" placeholder="123456:AA…" autocomplete="off">
+      </label>
+      <label>Разрешённые пользователи (через запятую, пусто = только владелец)
+        <input type="text" id="stTgUsers" placeholder="@username, 123456789">
+      </label>
+    </div>
+    <label class="check-row">
+      <input type="checkbox" id="stTgEnabled">
+      <span>Включить бота <span id="stTgStatus"></span></span>
+    </label>
+    <hr class="sep">
+    <h3 class="st-h">MCP-серверы (инструменты для агента)</h3>
+    <label>Список серверов (JSON: [{"name":"fs","command":"python -m mcp_server_fs C:/путь"}])
+      <textarea id="stMcpServers" rows="3" placeholder="[]"></textarea>
+    </label>
+    <p class="panel-hint" id="stMcpStatus"></p>
+    <hr class="sep">
+    <h3 class="st-h">Импорт переписок</h3>
+    <p class="panel-hint">Экспорт из ChatGPT или Claude (conversations.json) — диалоги
+      появятся в списке с пометкой источника. Файл знаний RAVEN OS — в память.</p>
+    <label class="btn-new upload">
+      ⭳ Импортировать conversations.json
+      <input type="file" id="importFile" hidden accept=".json">
+    </label>
+    <p class="panel-hint" id="stImportStatus"></p>
+    <hr class="sep">
+    <h3 class="st-h">Датасет V14 (дообучение)</h3>
+    <div class="settings-actions" style="justify-content:flex-start">
+      <button class="foot-btn" id="btnDsBuild">Собрать из диалогов</button>
+      <button class="foot-btn" id="btnDsSave">Сохранить JSONL</button>
+    </div>
+    <p class="panel-hint" id="stDsStatus">Соберите пары вопрос-ответ, вычеркните плохие —
+      и отдайте файл обучению (src/tools/train_v14_qlora.py).</p>
+    <div class="memory-list" id="dsList" style="max-height:180px"></div>
+    <hr class="sep">
+    <h3 class="st-h">Платформа — Raven как локальный API</h3>
+    <p class="panel-hint">Любая OpenAI-совместимая программа на этом компьютере
+      может отвечать мозгом Raven — с вашей памятью, знаниями и характером.
+      Адрес: <b id="stApiUrlHint">http://127.0.0.1:8767/v1</b></p>
+    <label>Ключ платформы
+      <input type="password" readonly id="stApiKey" autocomplete="off">
+    </label>
+    <div class="settings-actions" style="justify-content:flex-start">
+      <button class="foot-btn" id="btnApiShow">Показать</button>
+      <button class="foot-btn" id="btnApiCopy">Копировать curl</button>
+      <button class="foot-btn" id="btnApiRegen">Новый ключ</button>
+    </div>
+    <label class="check-row">
+      <input type="checkbox" id="stTestVoice">
+      <span>Прослушать пример голоса после сохранения</span>
+    </label>
+    <label class="check-row">
+      <input type="checkbox" id="stAutostart">
+      <span>Запускать Raven вместе с Windows</span>
+    </label>
+    <p class="panel-hint" id="stModelInfo"></p>
+    <div class="settings-actions">
+      <button class="btn-new" id="btnRestartBrain">Перезапустить мозг</button>
+      <button class="btn-new save" id="btnSaveSettings">Сохранить</button>
+    </div>
+  </div>
+</div>
+
+<div class="overlay hidden" id="aboutOverlay">
+  <div class="overlay-card">
+    <svg class="welcome-hex" viewBox="0 0 64 64" aria-hidden="true">
+      <polygon class="hex-frame" points="32,3 57,17.5 57,46.5 32,61 7,46.5 7,17.5"/>
+      <polygon class="hex-core" points="32,18 43.3,24.5 43.3,37.5 32,44 20.7,37.5 20.7,24.5"/>
+    </svg>
+    <h2>Raven</h2>
+    <p id="aboutText"></p>
+    <button class="btn-new retry" id="btnAboutClose">Закрыть</button>
+  </div>
+</div>
+
+  <!-- ======= Дела и напоминания ======= -->
+  <aside class="memory-panel hidden" id="todoPanel">
+    <div class="panel-head">
+      <h2>⏰ Дела</h2>
+      <button class="icon-btn" id="btnTodoClose">✕</button>
+    </div>
+    <p class="panel-hint">Напоминания: единожды или каждый день. Raven напомнит тостом.</p>
+    <div class="todo-add">
+      <input id="todoText" type="text" placeholder="Что напомнить?" autocomplete="off">
+      <input id="todoTime" type="datetime-local" title="Когда">
+      <label class="todo-daily"><input type="checkbox" id="todoDaily">ежедневно</label>
+      <button id="btnTodoAdd">＋</button>
+    </div>
+    <div class="memory-list" id="todoList"></div>
+  </aside>
+</div>
+
+<!-- Быстрая заметка -->
+<div class="overlay hidden" id="captureOverlay">
+  <div class="settings-card" style="width:440px">
+    <div class="panel-head">
+      <h2>✎ Быстрая заметка</h2>
+      <button class="icon-btn" id="btnCaptureClose">✕</button>
+    </div>
+    <textarea id="captureText" rows="5" placeholder="Мысль, идея, ссылка… (Ctrl+Enter — сохранить)"></textarea>
+    <div class="settings-actions">
+      <button class="btn-new save" id="btnCaptureSave">Сохранить</button>
+    </div>
+  </div>
+</div>
+
+<div id="toasts"></div>
+
+<script src="/vendor/marked.min.js"></script>
+<script src="/vendor/dompurify.min.js"></script>
+<script src="/vendor/highlight.min.js"></script>
+<script src="/vendor/three.min.js"></script>
+<script src="/vendor/OrbitControls.js"></script>
+<script src="/vendor/jszip.min.js"></script>
+<script src="/vendor/mermaid.min.js"></script>
+<script src="/vendor/chart.umd.js"></script>
+<script src="/vendor/katex.min.js"></script>
+<script src="/vendor/auto-render.min.js"></script>
+<script>
+window.addEventListener("error", function (e) {
+  var b = document.getElementById("jsErrorBanner");
+  if (!b) return;
+  b.textContent = "Ошибка интерфейса: " + (e.message || "неизвестно") +
+    " — часть функций может не работать";
+  b.style.display = "block";
+});
+</script>
+<script src="/app.js"></script>
+<script src="/blob.js"></script>
+<script src="/artifacts.js"></script>
+<script src="/voice.js"></script>
+<script src="/w4.js"></script>
+</body>
+</html>
