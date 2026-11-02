@@ -129,7 +129,10 @@ def test_объём_истории_определяют_токены(env, api, c
                         body={"conversation_id": conv["id"],
                               "content": "привет"}, timeout=40)
     assert code == 200, body
-    sent = env.llama.calls[-1]["messages"]
+    # не calls[-1]: пока тест читает список, пул успевает дёрнуть модель за
+    # заголовком диалога, и «последний вызов» превращается в лотерею
+    sent = env.llama.last("stream")["messages"]
+    assert sent, "модель вообще не вызывалась как генератор ответа"
     hist = [m for m in sent if m["role"] != "system"]
     assert hist, "модели не отправили ни одного сообщения диалога"
     # в базе после ответа лежит и реплика модели — в промпт она не входила

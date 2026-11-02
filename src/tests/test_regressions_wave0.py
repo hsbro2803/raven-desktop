@@ -83,8 +83,9 @@ def test_briefing_pokazyvaet_datu(api, store, llama, env):
                         body={"cid": conv["id"]}, timeout=40)
     assert code == 200, body
     # брифинг собирает сводку и отправляет её мозгу; проверка на том, ЧТО
-    # дошло до модели (в ответе только её пересказ)
-    sent = json.dumps(env.llama.calls[-1], ensure_ascii=False)
+    # дошло до модели (в ответе только её пересказ). Ищем по всем вызовам:
+    # [-1] — лотерея, потому что пул параллельно дописывает свои обращения
+    sent = json.dumps(env.llama.calls, ensure_ascii=False)
     assert "относить часы" in sent, sent[:600]
     day = time.strftime("%d.%m", time.localtime(due))
     assert day in sent, f"дата напоминания потерялась: {sent[-600:]}"

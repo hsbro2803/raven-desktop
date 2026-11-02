@@ -64,13 +64,6 @@ def _quiet(env):
     return conv["id"]
 
 
-@pytest.fixture()
-def gate():
-    ev = threading.Event()
-    ev.set()
-    return ev
-
-
 def test_второй_вопрос_встаёт_в_очередь_а_не_получает_отказ(env, llama, gate):
     cid = _quiet(env)
     llama.script = [{"content": "первый", "tool_calls": [], "stopped": False},

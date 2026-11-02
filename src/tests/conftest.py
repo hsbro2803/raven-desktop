@@ -24,6 +24,7 @@ if str(SRC) not in sys.path:
 
 import backend           # noqa: E402
 import db                # noqa: E402
+import tasks             # noqa: E402
 
 
 class FakeLlama:
@@ -54,12 +55,22 @@ class FakeLlama:
     def find_model(self, preferred=""):
         return Path(preferred) if preferred else Path("ir-test.gguf")
 
-    def _next(self, messages, tools):
-        self.calls.append({"messages": messages, "tools": tools})
+    def _next(self, messages, tools, kind="stream"):
+        # kind обязателен: за один чат модель дёргают несколько мест — ответ,
+        # сводка истории, заголовок, память. Без метки calls[-1] — лотерея,
+        # какой из них увидит тест (и она регулярно выпадала по-разному)
+        self.calls.append({"messages": messages, "tools": tools, "kind": kind})
         if self.script:
             return self.script.pop(0)
         return {"content": "готово", "tool_calls": [], "stopped": False,
                 "thinking": ""}
+
+    def last(self, kind="stream"):
+        """Последний вызов модели нужного вида (или пустой dict)."""
+        for call in reversed(self.calls):
+            if call.get("kind") == kind:
+                return call
+        return {}
 
     def _hold(self):
         """Тест держит модель занятой: без поднятого gate отвечаем вечно."""
@@ -77,7 +88,7 @@ class FakeLlama:
 
     def chat_once(self, messages, max_tokens=256, temperature=0.5):
         self._hold()
-        return self._next(messages, None).get("content", "")
+        return self._next(messages, None, kind="once").get("content", "")
 
     def restart_async(self, settings):
         self.calls.append({"restart": True})
@@ -192,6 +203,14 @@ def services(tmp_path):
 
 
 @pytest.fixture()
+def gate():
+    """Поднимаемая «модель занята»: тест держит слот столько, сколько надо."""
+    ev = threading.Event()
+    ev.set()
+    return ev
+
+
+@pytest.fixture()
 def env(tmp_path, store, llama, services):
     """Живой бэкенд на эфемерном порту; отдаёт реальный ui/."""
     state = {
@@ -215,6 +234,9 @@ def env(tmp_path, store, llama, services):
                               services=services)
     finally:
         state["pending"].clear()
+        # недочитанные фоновые задачи этого теста не должны доезжать до
+        # следующего: база к этому моменту уже закрыта
+        tasks.cancel_all()
         httpd.shutdown()
         httpd.server_close()
         t.join(timeout=3)

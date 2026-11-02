@@ -19,6 +19,7 @@ import importer
 import nettext
 import raven_protocol
 import speech as speech_mod
+import tasks
 import tools_def
 import cloud as cloud_mod
 from raven_protocol import MOOD_META, parse_raven_reply, strip_for_speech
@@ -219,6 +220,7 @@ def build_platform_prompt(settings, store, query, knowledge):
 MAX_QUEUE = 4        # дальше — честное 409: очередь не бесконечна
 SLOT_WAIT_S = 900    # сколько запрос готов ждать своё место у одной модели
 PLATFORM_WAIT_S = 10  # у внешнего OpenAI-клиента терпение короткое
+AUX_WAIT_S = 60      # фоновая мелочь (заголовок, память, урок) не вечнождущая
 
 
 def gen_state_fill(state):
@@ -363,6 +365,26 @@ def slot_release(state, owner=None):
         state["generating"] = bool(state["gen_queue"])
         cond.notify_all()
     return True
+
+
+def slot_call(state, cid, fn, wait_s=None, fallback=None):
+    """
+    Один короткий вызов модели в общем слоте.
+
+    Заголовок диалога, извлечение памяти, урок из «палец вниз» — всё это
+    раньше шло в модель параллельно с ответом пользователю. Модель одна, и
+    «параллельно» означало борьбу двух запросов за один слот llama-server.
+    Не дождались слота — fallback, а не гонка.
+    """
+    owner = threading.get_ident()
+    got, _why = slot_acquire(state, cid, lambda ev: None,
+                             owner=owner, wait_s=wait_s)
+    if not got:
+        return fallback
+    try:
+        return fn()
+    finally:
+        slot_release(state, owner)
 
 
 def _ctx_counter(llama, chars_per_token=2.0):
@@ -626,7 +648,7 @@ def resolve_thinking(value, probe: str = "") -> bool:
     return bool(value)
 
 
-def auto_extract_memory(store, llama, cid, brain, cloud_model, settings):
+def auto_extract_memory(store, llama, cid, brain, cloud_model, settings, state):
     """Память 2.0: тихо извлекаем 1-2 устойчивых факта из последнего обмена."""
     try:
         msgs = store.get_messages(cid)
@@ -634,7 +656,7 @@ def auto_extract_memory(store, llama, cid, brain, cloud_model, settings):
         if len(user_text) < 20:
             return
         existing = {m["content"] for m in store.list_memories(60)}
-        raw = llama.chat_once([
+        raw = slot_call(state, cid, lambda: llama.chat_once([
             {"role": "system", "content":
                 "Извлеки из СООБЩЕНИЯ ПОЛЬЗОВАТЕЛЯ до 2 устойчивых фактов о нём "
                 "лично (имя, профессия, проекты, предпочтения, цели, окружение). "
@@ -643,7 +665,9 @@ def auto_extract_memory(store, llama, cid, brain, cloud_model, settings):
                 "для персонализации. Верни строго JSON "
                 '{"facts": ["...", "..."]} или {"facts": []} без markdown.'},
             {"role": "user", "content": user_text[:2000]},
-        ], max_tokens=150, temperature=0.2)
+        ], max_tokens=150, temperature=0.2), wait_s=AUX_WAIT_S, fallback="")
+        if not raw:
+            return
         m = re.search(r"\{[\s\S]*\}", raw)
         if not m:
             return
@@ -656,10 +680,16 @@ def auto_extract_memory(store, llama, cid, brain, cloud_model, settings):
         pass
 
 
-def lesson_async(store, llama, user_text, answer_text):
-    """▼-фидбэк: I.R. сам формулирует урок, который войдёт в промпт."""
+def make_lesson(store, llama, state, user_text, answer_text, answer_len=0):
+    """
+    ▼-фидбэк: I.R. сам формулирует урок, который войдёт в промпт.
+
+    Раньше урок писали в двух местах и по-разному («Урок: …» с source=lesson
+    здесь и голая строка с source=model в маршруте фидбэка), поэтому каждый
+    читатель видел только половину уроков. Теперь запись одна.
+    """
     try:
-        lesson = llama.chat_once([
+        lesson = slot_call(state, "урок", lambda: llama.chat_once([
             {"role": "system", "content":
                 "Владелец оценил ответ ассистента как неудачный. Сформулируй ОДИН "
                 "короткий урок для ассистента (1 предложение, что делать иначе). "
@@ -667,19 +697,25 @@ def lesson_async(store, llama, user_text, answer_text):
                 "Верни только текст урока без кавычек."},
             {"role": "user", "content":
                 "Запрос: " + user_text[:400] + chr(10) + chr(10) +
-                "Ответ (был неудачным): " + answer_text[:600]},
-        ], max_tokens=80, temperature=0.3)
-        lesson = lesson.strip().strip(chr(34)).strip()
-        if 10 <= len(lesson) <= 200:
-            # kind="lesson" обязательно: без него урок находился только
-            # фильтром по source, а читатель вида list_memories(kind="lesson")
-            # его не видел
-            store.add_memory("Урок: " + lesson, source="lesson", kind="lesson")
+                "Ответ (был неудачным): " + answer_text[:600] +
+                (chr(10) + "Длина ответа: " + str(answer_len) + " символов."
+                 if answer_len else "")},
+        ], max_tokens=80, temperature=0.3), wait_s=AUX_WAIT_S, fallback="")
+        lesson = (lesson or "").strip().strip(chr(34)).strip()
+        if not (10 <= len(lesson) <= 200):
+            return ""
+        full = "Урок: " + lesson
+        # kind="lesson" обязательно: без него урок находился только фильтром
+        # по source, а читатель вида list_memories(kind="lesson") его не видел
+        if store.find_memory_by_text(full):
+            return lesson
+        store.add_memory(full, source="lesson", kind="lesson")
+        return lesson
     except Exception:
-        pass
+        return ""
 
 
-def generate_title_async(store, llama, cid):
+def generate_title_async(store, llama, cid, state):
     """Авто-заголовок диалога силами I.R. (короткий, осмысленный)."""
     try:
         if store.get_conv_field(cid, "titled"):
@@ -688,12 +724,14 @@ def generate_title_async(store, llama, cid):
                            if m["role"] == "user"), "")
         if not first_user:
             return
-        title = llama.chat_once([
+        title = slot_call(state, cid, lambda: llama.chat_once([
             {"role": "system", "content":
                 "Придумай очень короткий заголовок диалога (3-5 слов, на языке "
                 "пользователя). Без кавычек и точки в конце. Верни только заголовок."},
             {"role": "user", "content": first_user[:500]},
-        ], max_tokens=24, temperature=0.3)
+        ], max_tokens=24, temperature=0.3), wait_s=AUX_WAIT_S, fallback="")
+        if not title:
+            return
         for ch in ('"', "'", "«", "»", "\n", "\r", "."):
             title = title.replace(ch, " ")
         title = title.strip()[:60]
@@ -1115,8 +1153,12 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     state["cancel"].set()
                     # очередь снимаем тоже: пользователь сказал «стоп» всему,
                     # что он набрал, а не только текущему ответу
-                    return self._json({"ok": True,
-                                       "queue_cleared": slot_cancel_queue(state)})
+                    cleared = slot_cancel_queue(state)
+                    # фоновые задачи (заголовок, память, урок) — та же модель;
+                    # пусть ждут, пока пользователь разберётся с главным
+                    dropped = tasks.cancel_all()
+                    return self._json({"ok": True, "queue_cleared": cleared,
+                                       "tasks_cancelled": dropped})
                 if path == "/api/voice_memo":
                     # диктофон: wav → STT → саммари мозгом → память + диалог
                     n = int(self.headers.get("Content-Length") or 0)
@@ -1145,7 +1187,7 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     summary, facts = "", []
                     if llama.state == "ready":
                         try:
-                            raw = llama.chat_once([
+                            raw = slot_call(state, "заметка", lambda: llama.chat_once([
                                 {"role": "system", "content":
                                     "Сжимай голосовые заметки владельца в "
                                     "короткую записку: 1-2 предложения по сути. "
@@ -1154,7 +1196,8 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                                     "<<mem:preference|...>> (0-3 тега). Без "
                                     "вступлений и рассуждений."},
                                 {"role": "user", "content": heard},
-                            ], max_tokens=300, temperature=0.3)
+                            ], max_tokens=300, temperature=0.3),
+                            wait_s=SLOT_WAIT_S, fallback="")
                             parsed = parse_raven_reply(raw or "")
                             summary = parsed.text.strip()
                             facts = parsed.memories
@@ -1396,20 +1439,13 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     store.set_meta("style_warm", round(warm, 2))
                     lesson = ""
                     if vote == -1 and llama.state == "ready":
-                        try:
-                            lesson = llama.chat_once([
-                                {"role": "system", "content":
-                                    "Владелец недоволен ответом ассистента. Сформулируй "
-                                    "ОДИН короткий урок для ассистента (до 20 слов, от "
-                                    "первого лица: 'Отвечать...', 'Не...'). Без пояснений."},
-                                {"role": "user", "content":
-                                    "Длина ответа: " + str(answer_len) + " символов. Ответ: "
-                                    + (body.get("answer_text") or "")[:500]},
-                            ], max_tokens=60, temperature=0.3).strip()
-                        except Exception:
-                            lesson = ""
-                    if lesson and len(lesson) > 5 and not store.find_memory_by_text(lesson):
-                        store.add_memory(lesson, source="model", kind="lesson", conf=0.55)
+                        # общий слот + одна запись урока (см. make_lesson):
+                        # голосовой ответ модели не должен стартовать, пока
+                        # модель печатает ответ в окне
+                        lesson = make_lesson(store, llama, state,
+                                             str(body.get("question") or ""),
+                                             str(body.get("answer_text") or ""),
+                                             answer_len)
                     xp = int(store.get_meta("xp", "0")) + 2
                     store.set_meta("xp", xp)
                     return self._json({"ok": True, "lesson": lesson, "xp": xp,
@@ -1432,8 +1468,7 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     return self._json({"saved": len(state["v14_pairs"]),
                                        "path": str(out)})
                 if path == "/api/hygiene":
-                    threading.Thread(target=hygiene_clean,
-                                     args=(artifacts_root.parent,), daemon=True).start()
+                    tasks.spawn("гигиена", hygiene_clean, artifacts_root.parent)
                     return self._json({"ok": True})
                 if path == "/api/stats":
                     return self._json({
@@ -1602,9 +1637,8 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     removed = memory_consolidate(store)
                     return self._json({"merged": removed})
                 if path == "/api/restart-brain":
-                    threading.Thread(
-                        target=llama.restart_async, args=(store.load_settings(),), daemon=True
-                    ).start()
+                    tasks.spawn("перезапуск мозга", llama.restart_async,
+                                store.load_settings())
                     return self._json({"ok": True})
                 if path == "/v1/chat/completions":
                     return self.route_openai_chat()
@@ -2060,6 +2094,7 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 "n_ctx": s.get("n_ctx"),
                 "generating": state["generating"],
                 "queue": gen_queue_info(state),
+                "tasks": tasks.snapshot(),
             })
 
         def route_save_settings(self):
@@ -2077,9 +2112,7 @@ def make_handler(ui_dir: Path, store, llama, state, services):
             tg_service.apply()
             apply_mcp()
             if need_restart and llama.state != "starting":
-                threading.Thread(
-                    target=llama.restart_async, args=(new,), daemon=True
-                ).start()
+                tasks.spawn("перезапуск мозга", llama.restart_async, new)
             # автозапуск с Windows
             if "autostart" in body:
                 exe = Path(sys.executable) if getattr(sys, "frozen", False) \
@@ -2472,14 +2505,13 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 xp = int(store.get_meta("xp", "0")) + 1
                 store.set_meta("xp", xp)
                 # авто-заголовок диалога силами I.R.
-                threading.Thread(target=generate_title_async,
-                                 args=(store, llama, cid), daemon=True).start()
+                tasks.spawn("заголовок", generate_title_async,
+                            store, llama, cid, state)
                 # авто-извлечение фактов (память 2.0)
                 if settings.get("auto_memory", True) and not stopped:
-                    threading.Thread(
-                        target=auto_extract_memory,
-                        args=(store, llama, cid, brain, cloud_model, settings),
-                        daemon=True).start()
+                    tasks.spawn("память", auto_extract_memory,
+                                store, llama, cid, brain, cloud_model,
+                                settings, state)
             elif private_turn:
                 msg = {"id": "", "role": "assistant", "content": text,
                        "stopped": stopped}
@@ -2669,25 +2701,20 @@ def serve(ui_dir: Path, store, llama, state, data_dir: Path, base_dir: Path,
         # стартует параллельно с ответом в окне, и два клиента делят одну
         # модель как повезёт. Очередь здесь короткая: чат в мессенджере
         # переживёт «занято», но не зависший на минуты ответ.
-        owner = threading.get_ident()
-        gen_state_fill(state)
-        got, why = slot_acquire(state, conv["id"], lambda ev: None,
-                                owner=owner, wait_s=PLATFORM_WAIT_S)
-        if not got:
-            return "Raven сейчас занят другим запросом (" + why + ") — " \
-                   "напиши ещё раз через минуту."
         try:
-            res = llama_.chat_stream(
+            res = slot_call(state, conv["id"], lambda: llama_.chat_stream(
                 messages, settings_.get("temperature", 0.5),
                 settings_.get("top_p", 0.95),
                 settings_.get("n_predict", 2048),
                 resolve_thinking(settings_.get("thinking", False), text),
-                lambda d, k: None, threading.Event(), tools=None)
+                lambda d, k: None, threading.Event(), tools=None),
+                wait_s=PLATFORM_WAIT_S)
+            if res is None:
+                return ("Raven сейчас занят другим запросом — напиши ещё "
+                        "раз через минуту.")
             reply = res["content"]
         except Exception as e:
             reply = f"Ошибка мозга: {e}"
-        finally:
-            slot_release(state, owner)
         if reply.strip():
             store_.add_message(conv["id"], "assistant", reply)
         return reply or "(пусто)"

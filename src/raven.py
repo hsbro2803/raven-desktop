@@ -16,6 +16,7 @@ import webbrowser
 from pathlib import Path
 
 import backend
+import tasks
 from db import Store
 from llama_mgr import LlamaManager, CREATE_NO_WINDOW
 
@@ -384,6 +385,10 @@ def main():
         log.info("остановка с клавиатуры")
     finally:
         log.info("останавливаю llama-server…")
+        # фоновые задачи (заголовок, память, гигиена) дописывают базу —
+        # даём им секунду, потом закрываем пул
+        tasks.drain(1.0)
+        tasks.shutdown()
         llama.stop()
         try:
             knowledge.stop()
