@@ -152,10 +152,7 @@ class EmbeddingServer:
 class Knowledge:
     def __init__(self, db_path: Path, llama_dir: Path, embed_dir: Path, e5_prefixes=None):
         self.db_path = Path(db_path)
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA foreign_keys=ON")
-        self._conn.executescript(SCHEMA)
+        self._conn = self._open()
         self._conn.commit()
         self._lock = threading.Lock()
         self.embed_server = None
@@ -163,6 +160,13 @@ class Knowledge:
         self.e5_passage = (e5_prefixes or [False, False])[1]
         self._try_start_embeddings(llama_dir, embed_dir)
         self._check_embedder_version()
+
+    def _open(self):
+        conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.executescript(SCHEMA)
+        return conn
 
     # ---------- версия эмбеддера ----------
     def _check_embedder_version(self):

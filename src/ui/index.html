@@ -73,6 +73,8 @@
         <button id="miExportMd">Экспорт диалога → Markdown</button>
         <button id="miExportJson">Экспорт диалога → JSON</button>
         <button id="miBackup">⭳ Бэкап всего (ZIP)</button>
+        <button id="miRestore" class="danger">⭱ Развернуть из бэкапа…</button>
+        <input type="file" id="restoreFile" hidden accept=".zip,application/zip">
         <button id="miBriefing">☀ Утренний брифинг</button>
         <button id="miAb">⚖ A/B: локальная vs облако</button>
         <hr>
@@ -345,6 +347,17 @@
       <textarea id="stMcpServers" rows="3" placeholder="[]"></textarea>
     </label>
     <p class="panel-hint" id="stMcpStatus"></p>
+    <hr class="sep">
+    <h3 class="st-h">Плагины (свои инструменты)</h3>
+    <p class="panel-hint">Каждый .py в папке plugins/ рядом с Raven.exe становится
+      инструментом агента: имя, описание и уровень разрешения берутся из файла.
+      Новый инструмент по умолчанию требует подтверждения — «auto» обязан быть
+      заявлен в самом плагине.</p>
+    <div class="settings-actions" style="justify-content:flex-start">
+      <button class="foot-btn" id="btnPluginsRescan">Перечитать папку</button>
+    </div>
+    <p class="panel-hint" id="stPluginsStatus"></p>
+    <div class="memory-list" id="pluginsList" style="max-height:160px"></div>
     <hr class="sep">
     <h3 class="st-h">Импорт переписок</h3>
     <p class="panel-hint">Экспорт из ChatGPT или Claude (conversations.json) — диалоги

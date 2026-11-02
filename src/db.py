@@ -155,20 +155,37 @@ class Store:
         self.db_path = self.data_dir / "raven.db"
         self.settings_path = self.data_dir / "settings.json"
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA foreign_keys=ON")
-        self._conn.executescript(SCHEMA)
+        self._conn = self._open()
+
+    def _open(self):
+        """Соединение + схема + миграции. Один раз при старте и при reopen()."""
+        conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.executescript(SCHEMA)
         try:
-            self._conn.executescript(SCHEMA2)
+            conn.executescript(SCHEMA2)
         except Exception:
             pass
         for sql in _MIGRATIONS:
             try:
-                self._conn.execute(sql)
+                conn.execute(sql)
             except sqlite3.OperationalError:
                 pass  # уже есть
-        self._conn.commit()
+        conn.commit()
+        return conn
+
+    def close(self):
+        """Закрыть соединение, не трогая файлы (нужно перед подменой raven.db)."""
+        with self._lock:
+            try:
+                self._conn.commit()
+            except Exception:
+                pass
+            try:
+                self._conn.close()
+            except Exception:
+                pass
 
     # ---------- разговоры ----------
     def list_conversations(self):
@@ -421,6 +438,38 @@ class Store:
             self._conn.backup(dest)
         finally:
             dest.close()
+
+    def restore_from(self, src_path):
+        """
+        Заменить содержимое живой базы копией из файла бэкапа.
+
+        Именно backup API, а не подмена raven.db на диске: файл одновременно
+        открыт вторым соединением (база знаний) и на Windows его нечем
+        перезаписать, а WAL- и lock-файлы переживают такую подмену как мусор от
+        чужой базы. backup() кладёт страницы на месте, соединения не ломаются.
+        Откат — тот же метод на файле pre_restore_*.db, который делаем перед
+        восстановлением.
+        """
+        import sqlite3
+        src = sqlite3.connect(str(src_path))
+        try:
+            with self._lock:
+                src.backup(self._conn)
+                self._conn.commit()
+        finally:
+            src.close()
+
+    def counts(self):
+        """Короткая сводка по таблицам — для манифеста бэкапа и ответа о восстановлении."""
+        out = {}
+        with self._lock:
+            for table in ("conversations", "messages", "memories", "reminders"):
+                try:
+                    out[table] = self._conn.execute(
+                        "SELECT COUNT(*) FROM " + table).fetchone()[0]
+                except sqlite3.Error:
+                    out[table] = 0
+        return out
 
     # ---------- фидбэк ▲▼ ----------
     # ВАЖНО: раньше здесь лежали дубли add_feedback/reminders_* под ПРЕДЫДУЩУЮ

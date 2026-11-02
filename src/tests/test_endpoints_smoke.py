@@ -52,6 +52,7 @@ GET_OK = [
     "/api/v14/pairs",
     "/api/tg/status",
     "/api/mcp/status",
+    "/api/plugins",
     "/api/notifications?since=0",
     "/api/search?q=test",
     "/api/stats",
@@ -83,6 +84,7 @@ POST_OK = [
     ("/api/v14/save", {}),
     ("/api/tg/status", {}),
     ("/api/mcp/status", {}),
+    ("/api/plugins", {}),
     ("/api/import", {"memories": [{"content": "импорт"}]}),
     ("/api/tts", {"text": "привет", "rate": 0}),
     ("/api/stop", {}),
@@ -103,6 +105,7 @@ SKIPPED = {
     "/api/attach_path": "требует файл на диске; проверен в test_origin_gate",
     "/api/knowledge": "route_knowledge_upload читает raw-тело с X-Filename",
     "/api/knowledge/url": "ходит в интернет — тест не должен",
+    "/api/restore": "raw-zip + X-Confirm; проверен в test_backup_restore",
     "/api/shutdown": "выключает приложение",
     "/api/artifact/": "отдаёт файл артефакта по имени",
 }

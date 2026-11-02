@@ -186,6 +186,7 @@ def services(tmp_path):
     cache = tmp_path / "data" / "tts_cache"
     return {
         "artifacts": art,
+        "plugins_dir": tmp_path / "plugins",
         "tts": FakeTTS(cache),
         "piper": FakeTTS(cache),
         "stt": FakeSTT(),

@@ -407,6 +407,10 @@ def main():
         except Exception:
             pass
         httpd.shutdown()
+        try:
+            store.close()
+        except Exception:
+            pass
         if tray_icon:
             try:
                 tray_icon.stop()

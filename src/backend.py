@@ -17,6 +17,7 @@ from pathlib import Path
 
 import importer
 import nettext
+import plugins_mgr
 import raven_protocol
 import speech as speech_mod
 import tasks
@@ -221,6 +222,7 @@ MAX_QUEUE = 4        # дальше — честное 409: очередь не 
 SLOT_WAIT_S = 900    # сколько запрос готов ждать своё место у одной модели
 PLATFORM_WAIT_S = 10  # у внешнего OpenAI-клиента терпение короткое
 AUX_WAIT_S = 60      # фоновая мелочь (заголовок, память, урок) не вечнождущая
+MAX_RESTORE_BYTES = 2_000_000_000   # бэкап с артефактами весит сотни мегабайт
 
 
 def gen_state_fill(state):
@@ -852,6 +854,12 @@ def make_handler(ui_dir: Path, store, llama, state, services):
     mcp = services.get("mcp")
     tg_reply = services.get("tg_reply")
     apply_mcp = services.get("apply_mcp")
+    # папка plugins/ лежит рядом с данными приложения, а не внутри src/:
+    # её правит пользователь, и она должна переживать сборку exe и обновление
+    plugins = services.get("plugins") or plugins_mgr.Plugins(
+        Path(services.get("plugins_dir")
+             or artifacts_root.parent.parent / "plugins"))
+    plugins.scan()
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -1055,6 +1063,8 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 if path == "/api/mcp/status":
                     return self._json({"servers": list(mcp.clients.keys()),
                                        "tools": sorted(mcp.tool_map.keys())})
+                if path == "/api/plugins":
+                    return self._json(plugins.status())
                 if path == "/api/notifications":
                     since = float(urllib.parse.parse_qs(
                         urllib.parse.urlparse(self.path).query).get("since", ["0"])[0])
@@ -1455,8 +1465,14 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 if path == "/api/mcp/status":
                     return self._json({"servers": list(mcp.clients.keys()),
                                        "tools": sorted(mcp.tool_map.keys())})
+                if path == "/api/plugins":
+                    # плагины правятся на лету: пользователь поправил файл —
+                    # кнопка в настройках просит пересобрать реестр
+                    return self._json(plugins.scan(force=True))
                 if path == "/api/import":
                     return self.route_import()
+                if path == "/api/restore":
+                    return self.route_restore()
                 if path == "/api/v14/build":
                     state["v14_pairs"] = store.export_dialogue_pairs()
                     return self._json({"pairs": len(state["v14_pairs"])})
@@ -1871,14 +1887,143 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 tmp_db.unlink(missing_ok=True)
                 if store.settings_path.exists():
                     z.write(store.settings_path, "settings.json")
+                n_art = 0
                 for p in artifacts_root.rglob("*"):
                     if p.is_file():
                         z.write(p, "artifacts/" + str(p.relative_to(artifacts_root)))
+                        n_art += 1
+                # манифест: «что это за бэкап» видно до разворачивания, а
+                # восстановление может проверить, что ему принесли базу Raven,
+                # а не попавшийся рядом .db
+                z.writestr("manifest.json", json.dumps({
+                    "app": APP_NAME,
+                    "version": state["version"],
+                    "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "counts": store.counts(),
+                    "artifacts": n_art,
+                }, ensure_ascii=False))
             stamp = time.strftime("%Y%m%d_%H%M")
             return self._send(200, buf.getvalue(), "application/zip", {
                 "Content-Disposition": _content_disposition(
                     f"raven-backup-{stamp}.zip", f"Бэкап Raven {stamp}.zip"),
             })
+
+        def route_restore(self):
+            """
+            Развернуть бэкап ZIP (raven.db + settings.json + artifacts/).
+
+            Дырка, которую нельзя сделать молча: восстановление заменяет всю
+            жизнь Raven. Поэтому три привала — явный confirm в заголовке,
+            проверка базы ДО прикосновения к живой, и снимок текущего состояния
+            в data/pre_restore_<метка>/ перед применением.
+            """
+            import shutil
+            import sqlite3
+            import zipfile
+
+            if (self.headers.get("X-Confirm") or "").strip() != "restore":
+                return self._json({"error": "нужно подтверждение: "
+                                            "заголовок X-Confirm: restore"}, 409)
+            n = int(self.headers.get("Content-Length") or 0)
+            if n <= 0:
+                return self._json({"error": "нет файла"}, 400)
+            if n > MAX_RESTORE_BYTES:
+                return self._json({"error": f"слишком большой ({n} байт, "
+                                            f"лимит {MAX_RESTORE_BYTES})"}, 400)
+
+            work = artifacts_root.parent / "restore_tmp"
+            shutil.rmtree(work, ignore_errors=True)
+            stage = work / "stage"
+            stage.mkdir(parents=True, exist_ok=True)
+            tmp_zip = work / "upload.zip"
+            try:
+                remaining = n
+                with open(tmp_zip, "wb") as f:
+                    while remaining > 0:
+                        chunk = self.rfile.read(min(1 << 20, remaining))
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        remaining -= len(chunk)
+                if remaining:
+                    return self._json({"error": "файл долетел не целиком"}, 400)
+
+                with zipfile.ZipFile(tmp_zip) as z:
+                    names = z.namelist()
+                    for name in names:
+                        # zipfile чистит ../ в именах сам, но принимать это как
+                        # должное нельзя: архив с обходом папок — это запись
+                        # в любое место диска от имени пользователя
+                        if name.startswith(("/", "\\")) or ".." in name \
+                                or re.match(r"^[A-Za-z]:", name):
+                            return self._json({"error": f"подозрный путь в zip: {name}"}, 400)
+                    if "raven.db" not in names:
+                        return self._json({"error": "в архиве нет raven.db — "
+                                                    "это не бэкап Raven"}, 400)
+                    z.extractall(stage)
+
+                new_db = stage / "raven.db"
+                # проверка до прикосновения к живой базе: битый или чужой
+                # файл должен быть отвергнут, а не отрендерен в data/
+                src = sqlite3.connect(str(new_db))
+                try:
+                    check = (src.execute("PRAGMA integrity_check").fetchone() or [None])[0]
+                    if check != "ok":
+                        return self._json({"error": f"база в архиве повреждена: {check}"}, 400)
+                    tables = {r[0] for r in src.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'")}
+                    missing = {"conversations", "messages", "memories"} - tables
+                    if missing:
+                        return self._json({"error": "это не база Raven: нет таблиц "
+                                                    + ", ".join(sorted(missing))}, 400)
+                finally:
+                    src.close()
+
+                stamp = time.strftime("%Y%m%d_%H%M%S")
+                safe = artifacts_root.parent / f"pre_restore_{stamp}"
+                safe.mkdir(parents=True, exist_ok=True)
+                store.backup_to(safe / "raven.db")
+                if store.settings_path.exists():
+                    shutil.copy2(store.settings_path, safe / "settings.json")
+
+                manifest = {}
+                if (stage / "manifest.json").is_file():
+                    try:
+                        manifest = json.loads((stage / "manifest.json")
+                                              .read_text(encoding="utf-8"))
+                    except Exception:
+                        manifest = {}
+
+                store.restore_from(new_db)
+                if (stage / "settings.json").is_file():
+                    shutil.copy2(stage / "settings.json", store.settings_path)
+                arts = 0
+                src_art = stage / "artifacts"
+                if src_art.is_dir():
+                    for p in src_art.rglob("*"):
+                        if not p.is_file():
+                            continue
+                        dst = artifacts_root / p.relative_to(src_art)
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(p, dst)
+                        arts += 1
+
+                log.info("восстановление из бэкапа готово: снимок в %s, "
+                         "артефактов %s", safe.name, arts)
+                return self._json({
+                    "ok": True,
+                    "manifest": manifest,
+                    "counts": store.counts(),
+                    "artifacts_restored": arts,
+                    "safety_dir": str(safe),
+                })
+            except zipfile.BadZipFile:
+                return self._json({"error": "это не ZIP-файл"}, 400)
+            except Exception as e:
+                log.warning("восстановление из бэкапа упало: %s", e)
+                return self._json({"error": f"восстановление не удалось: {e}"}, 500)
+            finally:
+                shutil.rmtree(work, ignore_errors=True)
 
         def route_import(self):
             n = int(self.headers.get("Content-Length") or 0)
@@ -2082,6 +2227,7 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 "disk_free_gb": disk_free,
                 "tg_status": tg_service.status(),
                 "mcp_tools": len(mcp.tool_map),
+                "plugins": len(plugins.schemas()),
                 "ram_load": ram_load,
                 "xp": xp,
                 "rank": rank_of(xp),
@@ -2277,7 +2423,8 @@ def make_handler(ui_dir: Path, store, llama, state, services):
 
             tools = None
             if settings.get("agent_tools", True):
-                tools = list(tools_def.TOOLS_SCHEMA) + mcp.get_tools_schema()
+                tools = (list(tools_def.TOOLS_SCHEMA) + mcp.get_tools_schema()
+                         + plugins.schemas())
                 if not settings.get("hands_enabled", True):
                     tools = [t for t in tools
                              if not t["function"]["name"].startswith("screen_")]
@@ -2422,8 +2569,14 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                             except Exception:
                                 args = {}
                             name = tc["name"]
-                            perm = tools_def.PERMISSIONS.get(name, "confirm")
-                            summary = tools_def.tool_summary(name, args)
+                            # резолв уровня разрешения — в одном месте: свои,
+                            # MCP- и plugin-инструменты. Неизвестное имя = confirm
+                            if plugins.knows(name):
+                                perm = plugins.permission(name)
+                                summary = plugins.summary(name, args)
+                            else:
+                                perm = tools_def.PERMISSIONS.get(name, "confirm")
+                                summary = tools_def.tool_summary(name, args)
                             self._sse({"type": "tool", "phase": "call", "id": call_id,
                                        "tool": name, "summary": summary})
                             allowed = True
@@ -2448,6 +2601,8 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                                 }
                                 if name.startswith("mcp_"):
                                     out = mcp.call(name, args)
+                                elif plugins.knows(name):
+                                    out = plugins.call(name, args, tool_ctx)
                                 else:
                                     out = tools_def.execute_tool(name, args, tool_ctx)
                                 bump_stat(store, "tools")
@@ -2746,6 +2901,7 @@ def serve(ui_dir: Path, store, llama, state, data_dir: Path, base_dir: Path,
         "sd": sd_gen.SD(Path(data_dir).parent / "sd",
                         Path(data_dir) / "screenshots"),
         "attachments": Path(data_dir) / "attachments",
+        "plugins_dir": Path(data_dir).parent / "plugins",
         "stt": STT(Path(data_dir).parent / "whisper-models"),
         "knowledge": knowledge,
         "vision": vision,

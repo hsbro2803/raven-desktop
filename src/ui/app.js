@@ -1146,6 +1146,7 @@ async function openSettings() {
     ? "— работает" : "— не запущен";
   $("stMcpServers").value = cfg.mcp_servers || "[]";
   $("stMcpStatus").textContent = st ? `MCP-инструментов у агента: ${st.mcp_tools || 0}` : "";
+  renderPlugins();
   const pk = cfg.platform_key || "";
   $("stApiKey").value = pk;
   $("stApiUrlHint").textContent = location.origin + "/v1";
@@ -1259,6 +1260,54 @@ function renderDs() {
     });
   });
 }
+/*
+ Плагины: что поднялось и что не загрузилось. Без списка правка файла в
+ plugins/ выглядит как «ничего не произошло», а сломанный синтаксис — как
+ исчезнувший инструмент.
+*/
+function renderPlugins() {
+  api("/api/plugins").then((d) => {
+    const bad = Object.keys(d.errors || {}).length;
+    $("stPluginsStatus").textContent =
+      `инструментов из plugins: ${(d.tools || []).length}` +
+      (bad ? ` · с ошибками: ${bad}` : "") + ` · папка: ${d.dir}`;
+    const box = $("pluginsList");
+    box.innerHTML = "";
+    (d.tools || []).forEach((t) => {
+      const el = document.createElement("div");
+      el.className = "memory-item";
+      el.title = t.file;
+      const c = document.createElement("div");
+      c.className = "c";
+      c.textContent = `${t.name} — ${t.permission === "auto"
+        ? "без подтверждения" : "с подтверждением"}: ${t.description}`;
+      el.appendChild(c);
+      box.appendChild(el);
+    });
+    Object.entries(d.errors || {}).forEach(([f, e]) => {
+      const el = document.createElement("div");
+      el.className = "memory-item";
+      el.style.borderColor = "var(--err)";
+      const c = document.createElement("div");
+      c.className = "c";
+      c.textContent = `${f}: ${e}`;
+      el.appendChild(c);
+      box.appendChild(el);
+    });
+  }).catch(() => {
+    $("stPluginsStatus").textContent = "список плагинов не загружен";
+  });
+}
+
+$("btnPluginsRescan").onclick = async () => {
+  try {
+    await api("/api/plugins", { method: "POST" });
+  } catch (e) {
+    $("stPluginsStatus").textContent = "не удалось перечитать: " + e.message;
+  }
+  renderPlugins();
+};
+
 $("btnRestartBrain").onclick = async () => {
   $("settingsOverlay").classList.add("hidden");
   state.overlayDone = false;
@@ -1617,6 +1666,58 @@ $("miBackup").onclick = () => {
   const a = document.createElement("a");
   a.href = "/api/backup";
   a.click();
+};
+
+/*
+ Восстановление из бэкапа — парная кнопка к «Бэкап всего». Без неё бэкап это
+ просто архив, который нечем открыть: перенести Raven на другую машину
+ было нельзя. Замена необратима, поэтому кнопка сначала вооружается и ждёт
+ второго нажатия (prompt() в окне pywebview ведёт себя по-разному, полагаться
+ на него нельзя), а backend перед применением кладёт снимок в
+ data/pre_restore_<метка>.
+*/
+let restoreArmed = 0;
+$("miRestore").onclick = () => {
+  const btn = $("miRestore");
+  if (Date.now() - restoreArmed > 20000) {
+    restoreArmed = Date.now();
+    btn.textContent = "⭱ Точно развернуть? Нажмите ещё раз";
+    setTimeout(() => {
+      if (Date.now() - restoreArmed >= 19000) {
+        btn.textContent = "⭱ Развернуть из бэкапа…";
+      }
+    }, 20000);
+    return;
+  }
+  restoreArmed = 0;
+  btn.textContent = "⭱ Развернуть из бэкапа…";
+  $("restoreFile").click();
+};
+
+$("restoreFile").onchange = async () => {
+  const f = $("restoreFile").files[0];
+  $("restoreFile").value = "";
+  $("menu").classList.add("hidden");
+  if (!f) return;
+  $("composerMeta").textContent = `Разворачиваю ${f.name}…`;
+  try {
+    const d = await api("/api/restore", {
+      method: "POST",
+      headers: { "X-Confirm": "restore" },
+      body: f,
+    });
+    const c = d.counts || {};
+    $("composerMeta").textContent =
+      `Развернуто: диалогов ${c.conversations || 0}, сообщений ${c.messages || 0},`
+      + ` памяти ${c.memories || 0}, артефактов ${d.artifacts_restored || 0}`;
+    showToast(`Откат в ${d.safety_dir}`, "⭱ Готово");
+    state.currentId = null;
+    await loadConversations();
+    loadMemories();
+  } catch (e) {
+    $("composerMeta").textContent = "Восстановление не удалось: " + e.message;
+    showToast(e.message, "⚠ Бэкап не развернут");
+  }
 };
 function exportConv(fmt) {
   if (!state.currentId) {
