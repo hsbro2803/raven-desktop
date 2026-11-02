@@ -43,6 +43,8 @@ class FakeLlama:
         self.calls = []           # чем они были вызваны (для ассертов)
         self.tokenize = True      # /tokenize доступен
         self.chars_per_token = 3.0  # «токенизация» заглушки
+        self.gate = None          # Event: держать «мозг» занятым для тестов очереди
+        self.gate_timeout = 20
 
     def count_tokens(self, text):
         if not self.tokenize or not text:
@@ -59,8 +61,14 @@ class FakeLlama:
         return {"content": "готово", "tool_calls": [], "stopped": False,
                 "thinking": ""}
 
+    def _hold(self):
+        """Тест держит модель занятой: без поднятого gate отвечаем вечно."""
+        if self.gate is not None and not self.gate.wait(self.gate_timeout):
+            raise TimeoutError("gate не поднят — тест оставил модель занятой")
+
     def chat_stream(self, messages, temperature, top_p, n_predict, thinking,
                     on_token, cancel_event, tools=None):
+        self._hold()
         res = self._next(messages, tools)
         text = res.get("content") or ""
         if text and on_token:
@@ -68,6 +76,7 @@ class FakeLlama:
         return {**{"stopped": False, "tool_calls": [], "thinking": ""}, **res}
 
     def chat_once(self, messages, max_tokens=256, temperature=0.5):
+        self._hold()
         return self._next(messages, None).get("content", "")
 
     def restart_async(self, settings):
@@ -195,6 +204,7 @@ def env(tmp_path, store, llama, services):
         "notifications": [],
         "v14_pairs": [],
     }
+    backend.gen_state_fill(state)   # очередь к модели живёт в том же state
     handler = backend.make_handler(SRC / "ui", store, llama, state, services)
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     t = threading.Thread(target=httpd.serve_forever, daemon=True)
@@ -254,4 +264,6 @@ def code():
     for f in sorted((SRC / "ui").glob("*.js")):
         out["ui/" + f.name] = f.read_text(encoding="utf-8")
     out["ui/index.html"] = (SRC / "ui" / "index.html").read_text(encoding="utf-8")
+    # css — часть контракта: класс, которого нет в стидах, это невидимка
+    out["ui/style.css"] = (SRC / "ui" / "style.css").read_text(encoding="utf-8")
     return out

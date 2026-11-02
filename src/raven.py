@@ -224,6 +224,9 @@ def main():
         "pending": {},   # одобрения инструментов: id -> {event, approved}
         "notifications": [],  # очередь напоминаний для UI
     }
+    # очередь к модели (ген-слот) живёт в том же state; поля навешивает
+    # backend, поэтому определяем их здесь, а не по setdefault в трёх местах
+    backend.gen_state_fill(state)
 
     # единый экземпляр: если Raven уже жив на одном из портов — открываем окно
     import urllib.request

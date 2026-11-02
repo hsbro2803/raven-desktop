@@ -252,22 +252,59 @@ class Store:
                 "content": content, "created_at": now, "stopped": stopped}
 
     def get_messages(self, cid):
+        # created_at на Windows тикает пачками (~15 мс), поэтому у подряд
+        # идущих сообщений timestamp совпадает. Без rowid порядок таких пар
+        # выбирает SQLite — и реплики диалога переставляются, а «последний
+        # вопрос» перестаёт быть последним.
         with self._lock:
             rows = self._conn.execute(
                 "SELECT id, role, content, created_at, stopped FROM messages "
-                "WHERE conversation_id=? ORDER BY created_at", (cid,)
+                "WHERE conversation_id=? ORDER BY created_at, rowid", (cid,)
             ).fetchall()
         return [{"id": r[0], "role": r[1], "content": r[2],
                  "created_at": r[3], "stopped": bool(r[4])} for r in rows]
 
-    def delete_messages_after(self, cid, created_at):
-        """Удалить сообщения позже указанного момента (для «Перегенерировать»)."""
+    def message_seq(self, msg_id):
+        """Позиция сообщения в порядке вставки (rowid) — опора для срезов ниже."""
         with self._lock:
-            self._conn.execute(
-                "DELETE FROM messages WHERE conversation_id=? AND created_at>?",
-                (cid, created_at),
-            )
+            row = self._conn.execute(
+                "SELECT rowid FROM messages WHERE id=?", (msg_id,)).fetchone()
+        return row[0] if row else None
+
+    def delete_messages_from(self, cid, msg_id, inclusive=True):
+        """
+        Удалить сообщения от указанного и до конца диалога.
+
+        Раньше для этого сравнивали created_at с поправкой в минус миллисекунда:
+        при одинаковых timestamp у соседних реплик срезал либо лишнее (вопрос
+        вместе с ответом), либо ничего — отсюда «нечего перегенерировать» на
+        быстром железе. rowid уникален и растёт вместе с вставкой, поэтому
+        спора о порядке нет.
+        """
+        seq = self.message_seq(msg_id)
+        if seq is None:
+            return 0
+        op = ">=" if inclusive else ">"
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM messages WHERE conversation_id=? AND rowid" + op + "?",
+                (cid, seq))
             self._conn.commit()
+            return cur.rowcount
+
+    def messages_upto(self, cid, msg_id, inclusive=True):
+        """Сообщения диалога до msg_id включительно — в порядке вставки."""
+        seq = self.message_seq(msg_id)
+        if seq is None:
+            return []
+        op = "<=" if inclusive else "<"
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, role, content, created_at, stopped FROM messages "
+                "WHERE conversation_id=? AND rowid" + op + "? ORDER BY rowid",
+                (cid, seq)).fetchall()
+        return [{"id": r[0], "role": r[1], "content": r[2],
+                 "created_at": r[3], "stopped": bool(r[4])} for r in rows]
 
     # ---------- память ----------
     def list_memories(self, limit=40, kind=None):
@@ -342,7 +379,7 @@ class Store:
             for cid, title in convs:
                 msgs = self._conn.execute(
                     "SELECT role, content FROM messages WHERE conversation_id=? "
-                    "ORDER BY created_at", (cid,),
+                    "ORDER BY created_at, rowid", (cid,),
                 ).fetchall()
                 question = None
                 for role, content in msgs:

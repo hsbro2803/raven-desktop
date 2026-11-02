@@ -204,6 +204,7 @@ function makeAvatar(container, size) {
       glow.classList.toggle("on", st !== "idle");
       svg.classList.toggle("thinking-pulse", st === "thinking");
       svg.classList.toggle("speaking-scale", st === "speaking");
+      svg.classList.toggle("waiting-dim", st === "waiting");
       ring.style.opacity = st === "listening" ? 1 : 0;
       ring.classList.toggle("listening-ring", st === "listening");
     },
@@ -795,6 +796,10 @@ async function send(text, regenerate = false) {
           addApproval(ael, ev);
         } else if (ev.type === "meta") {
           if (!regenerate && ev.user_message) state.currentId = ev.conversation_id;
+        } else if (ev.type === "queued") {
+          setQueueNotice(ael, ev.position);
+        } else if (ev.type === "queue_start") {
+          setQueueNotice(ael, 0);
         } else if (ev.type === "done") {
           doneData = ev;
         } else if (ev.type === "error") {
@@ -861,6 +866,32 @@ async function send(text, regenerate = false) {
 async function regenerate() {
   if (state.generating || !state.currentId) return;
   send("", true);
+}
+
+/*
+ Очередь к модели. Модель одна, поэтому второй вопрос не получает «мозг
+ занят» — он ждёт слота, и backend присылает позицию. Без неё пустое
+ «думание» выглядит зависшим, и вопрос отправляют ещё раз: очередь только
+ растёт. position === 0 значит «слот наш, ждём первый токен».
+*/
+function setQueueNotice(el, position) {
+  const bubble = el.querySelector(".bubble");
+  if (!bubble) return;
+  let box = bubble.querySelector(".queue-notice");
+  if (!position) {
+    if (box) box.remove();
+    $("composerMeta").textContent = "I.R.: думаю…";
+    topAvatar.setState("thinking");
+    return;
+  }
+  if (!box) {
+    box = document.createElement("div");
+    box.className = "queue-notice";
+    bubble.appendChild(box);
+  }
+  box.textContent = `⏳ I.R. отвечает на другой вопрос — ваша очередь: ${position}`;
+  $("composerMeta").textContent = `I.R.: в очереди, позиция ${position}`;
+  topAvatar.setState("waiting");
 }
 
 function setComposerMode(busy) {

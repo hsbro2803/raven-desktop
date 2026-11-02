@@ -216,6 +216,155 @@ def build_platform_prompt(settings, store, query, knowledge):
     return "\n".join(head + tail)
 
 
+MAX_QUEUE = 4        # дальше — честное 409: очередь не бесконечна
+SLOT_WAIT_S = 900    # сколько запрос готов ждать своё место у одной модели
+PLATFORM_WAIT_S = 10  # у внешнего OpenAI-клиента терпение короткое
+
+
+def gen_state_fill(state):
+    """Поля очереди, которых может не быть в state, собранном вызывающим кодом."""
+    state.setdefault("gen_cond", threading.Condition())
+    state.setdefault("gen_queue", [])
+    state.setdefault("gen_busy", False)
+    state.setdefault("gen_owner", None)
+    state.setdefault("running_ticket", None)
+    return state
+
+
+def slot_acquire(state, cid, notify, owner=None, wait_s=None):
+    """
+    Модель одна, но второй вопрос больше не получает «мозг уже отвечает».
+
+    Запрос встаёт в FIFO-очередь, сообщает позицию в UI и ждёт слота.
+    Позиция важна: без неё «думание» длительностью в минуту выглядит
+    зависшим, и пользователь отправляет вопрос ещё раз — а это удвоенная
+    очередь.
+
+    Возвращает (слот_взят, причина_отказа). Ожидание слушает собственный
+    флаг отмены билета, а не глобальный state["cancel"]: «стоп» относится к
+    тому, что генерируется прямо сейчас, и висящий в очереди вопрос чужой
+    запрос убивать не должен. Хочем снять и очередь — slot_cancel_queue().
+
+    wait_s — сколько готов ждать именно этот клиент. Чат подождёт и
+    пятнадцать минут, внешний OpenAI-клиент нет: висящий без ответа сокет
+    для него хуже, чем честное «занято».
+    """
+    gen_state_fill(state)
+    cond = state["gen_cond"]
+    ticket = {"cid": cid, "t0": time.time(), "cancel": threading.Event()}
+    with cond:
+        if state["gen_busy"] or state["gen_queue"]:
+            if len(state["gen_queue"]) >= MAX_QUEUE:
+                return False, "queue_full"
+            state["gen_queue"].append(ticket)
+            position = len(state["gen_queue"])
+            waiting = True
+        else:
+            state["gen_busy"] = True
+            state["gen_owner"] = owner
+            state["running_ticket"] = ticket
+            state["generating"] = True
+            waiting = False
+    if not waiting:
+        return True, ""
+    try:
+        notify({"type": "queued", "position": position, "conversation_id": cid})
+    except Exception:
+        pass
+    deadline = time.time() + (SLOT_WAIT_S if wait_s is None else wait_s)
+    announced = position
+    with cond:
+        while True:
+            if ticket["cancel"].is_set():
+                if ticket in state["gen_queue"]:
+                    state["gen_queue"].remove(ticket)
+                cond.notify_all()
+                return False, "cancelled"
+            if state["gen_queue"] and state["gen_queue"][0] is ticket \
+                    and not state["gen_busy"]:
+                state["gen_queue"].pop(0)
+                state["gen_busy"] = True
+                state["gen_owner"] = owner
+                state["running_ticket"] = ticket
+                state["generating"] = True
+                cond.notify_all()
+                # «всё, моя очередь» — UI убирает плашку и включает пульс.
+                # Событие шлём всегда, даже если пользователь стоял первым:
+                # иначе первая позиция неотличима от «ничего не происходит».
+                try:
+                    notify({"type": "queue_start", "conversation_id": cid})
+                except Exception:
+                    pass
+                return True, ""
+            left = deadline - time.time()
+            if left <= 0:
+                if ticket in state["gen_queue"]:
+                    state["gen_queue"].remove(ticket)
+                cond.notify_all()
+                return False, "timeout"
+            cond.wait(min(left, 2.0))
+            if ticket in state["gen_queue"]:
+                position = state["gen_queue"].index(ticket) + 1
+                if position != announced:
+                    announced = position
+                    try:
+                        notify({"type": "queued", "position": position,
+                                "conversation_id": cid})
+                    except Exception:
+                        pass
+
+
+def slot_cancel_queue(state):
+    """Снять всё, что ждёт своей очереди. Возвращает число снятых билетов."""
+    gen_state_fill(state)
+    cond = state["gen_cond"]
+    with cond:
+        n = len(state["gen_queue"])
+        for ticket in list(state["gen_queue"]):
+            ticket["cancel"].set()
+        cond.notify_all()
+    return n
+
+
+def gen_queue_info(state):
+    """
+    Снимок очереди для /api/status.
+
+    Раньше наружу торчал только bool «генерируем», и по нему нельзя было
+    понять, занят ли мозг собой или кто-то ждёт. Диалог, стоящий в очереди,
+    UI показывает как «ждёт N» — это ровно та информация, которой не хватало,
+    чтобы не отправлять вопрос второй раз.
+    """
+    gen_state_fill(state)
+    cond = state["gen_cond"]
+    with cond:
+        return {
+            "busy": bool(state["gen_busy"]),
+            "queue": len(state["gen_queue"]),
+            "waiting": [t["cid"] for t in state["gen_queue"]],
+            "running": (state["running_ticket"] or {}).get("cid"),
+        }
+
+
+def slot_release(state, owner=None):
+    """
+    Освободить слот и разбудить голову очереди. Идемпотентно и безопасно:
+    чужой слот не освобождается, поэтому dispatcher может вызвать её в
+    finally на все случаи, включая исключение до начала генерации.
+    """
+    gen_state_fill(state)
+    cond = state["gen_cond"]
+    with cond:
+        if owner is not None and state["gen_owner"] != owner:
+            return False
+        state["gen_owner"] = None
+        state["gen_busy"] = False
+        state["running_ticket"] = None
+        state["generating"] = bool(state["gen_queue"])
+        cond.notify_all()
+    return True
+
+
 def _ctx_counter(llama, chars_per_token=2.0):
     """
     count(text) → размер в токенах.
@@ -964,7 +1113,10 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     return self.route_chat()
                 if path == "/api/stop":
                     state["cancel"].set()
-                    return self._json({"ok": True})
+                    # очередь снимаем тоже: пользователь сказал «стоп» всему,
+                    # что он набрал, а не только текущему ответу
+                    return self._json({"ok": True,
+                                       "queue_cleared": slot_cancel_queue(state)})
                 if path == "/api/voice_memo":
                     # диктофон: wav → STT → саммари мозгом → память + диалог
                     n = int(self.headers.get("Content-Length") or 0)
@@ -1410,7 +1562,8 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     tmp = artifacts_root.parent / "stt_tmp.wav"
                     tmp.write_bytes(wav_bytes)
                     try:
-                        if engine == "gigaam" and asr_worker and                                 getattr(asr_worker, "ok", False):
+                        if engine == "gigaam" and asr_worker and \
+                                getattr(asr_worker, "ok", False):
                             result = asr_worker.transcribe(tmp, language=lang)
                             result["engine"] = "gigaam"
                         else:
@@ -1462,6 +1615,15 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 pass
             except Exception as e:
                 return self._json({"error": str(e)}, 500)
+            finally:
+                # Страховка для очереди: если маршрут упал между взятием слота
+                # и его освобождением, мозг не должен навечно остаться
+                # «занятым». slot_release знает своего владельца, чужой слот
+                # не тронет, а повторный вызов после нормального освобождения
+                # просто ничего не делает.
+                owner = getattr(self, "_slot_owner", None)
+                if owner is not None:
+                    slot_release(state, owner)
             return self._json({"error": "not found"}, 404)
 
         def do_DELETE(self):
@@ -1715,7 +1877,7 @@ def make_handler(ui_dir: Path, store, llama, state, services):
             target = next((m for m in msgs if m["id"] == after_id), None)
             if not target:
                 return self._json({"error": "сообщение не найдено"}, 404)
-            store.delete_messages_after(cid, target["created_at"] - 0.001)
+            store.delete_messages_from(cid, target["id"], inclusive=False)
             return self._json({"ok": True})
 
         def route_fork(self, cid, message_id):
@@ -1726,9 +1888,9 @@ def make_handler(ui_dir: Path, store, llama, state, services):
             title = next((c["title"] for c in store.list_conversations()
                           if c["id"] == cid), "Диалог")
             conv = store.create_conversation("⑂ " + title[:40])
-            for m in store.get_messages(cid):
-                if m["created_at"] > target["created_at"] + 0.0001:
-                    break
+            # сравнение timestamp'ов с поправкой в 0.0001 теряло соседа с тем же
+            # created_at: ветвь обрывалась на середине пары вопрос-ответ
+            for m in store.messages_upto(cid, message_id):
                 store.add_message(conv["id"], m["role"], m["content"],
                                   stopped=m["stopped"])
             return self._json({"conversation": conv})
@@ -1763,6 +1925,20 @@ def make_handler(ui_dir: Path, store, llama, state, services):
             clean = [{"role": m.get("role"), "content": m.get("content")}
                      for m in msgs if m.get("role") in ("user", "assistant", "system")]
             messages = [{"role": "system", "content": sys_text}] + clean
+
+            # Одна модель — один слот: внешний OpenAI-вход стоит в той же
+            # очереди, что и чат, иначе у чужого инструмента больше прав на
+            # мозг, чем у самого Raven. Освобождает слот finally диспетчера:
+            # у этого маршрута четыре разных выхода, и ловить их по одному —
+            # способ один из них забыть.
+            self._slot_owner = threading.get_ident()
+            got, why = slot_acquire(state, "platform", lambda ev: None,
+                                    owner=self._slot_owner,
+                                    wait_s=PLATFORM_WAIT_S)
+            if not got:
+                return self._json({"error": {"message":
+                            "Raven занят: " + why, "type": "server_error"}}, 503,
+                                  extra={"Access-Control-Allow-Origin": "*"})
 
             omsg = {"id": "chatcmpl-raven-" + uuid.uuid4().hex[:8],
                     "created": int(time.time()),
@@ -1883,6 +2059,7 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 "gpu_used": llama.gpu_used,
                 "n_ctx": s.get("n_ctx"),
                 "generating": state["generating"],
+                "queue": gen_queue_info(state),
             })
 
         def route_save_settings(self):
@@ -1972,10 +2149,14 @@ def make_handler(ui_dir: Path, store, llama, state, services):
             regenerate = bool(body.get("regenerate"))
             if not cid:
                 return self._json({"error": "нет conversation_id"}, 400)
-            if state["generating"]:
-                return self._json({"error": "мозг уже отвечает, подождите"}, 409)
             if not content and not regenerate:
                 return self._json({"error": "пустое сообщение"}, 400)
+            gen_state_fill(state)
+            if state["gen_busy"] and len(state["gen_queue"]) >= MAX_QUEUE:
+                # слот занят, а очередь забита — это единственный случай,
+                # когда мы отказываем; раньше отказывали всегда
+                return self._json({"error": "очередь к мозгу заполнена, "
+                                            "дождитесь ответа"}, 409)
 
             settings = store.load_settings()
             # история нужна ДО решения о глубине мышления: до правки ниже
@@ -1991,7 +2172,7 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 bool(settings.get("private_mode"))
             if regenerate:
                 while history and history[-1]["role"] == "assistant":
-                    store.delete_messages_after(cid, history[-1]["created_at"] - 0.001)
+                    store.delete_messages_from(cid, history[-1]["id"])
                     history = store.get_messages(cid)
                 if not history or history[-1]["role"] != "user":
                     return self._json({"error": "нечего перегенерировать"}, 400)
@@ -2008,6 +2189,28 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                         title = content.replace("\n", " ")[:48].strip() or "Новый диалог"
                         store.rename_conversation(cid, title)
             store.touch_conversation(cid)
+
+            # Очередь вместо отказа. SSE открываем ДО ожидания слота: позиция
+            # в очереди должна уходить в UI, иначе минута ожидания выглядит
+            # зависшим чатом, и пользователь отправляет вопрос повторно —
+            # вдвое больше работы у той же одной модели.
+            self._sse_start()
+            cancel_event = state["cancel"]
+            self._slot_owner = threading.get_ident()
+            got, why = slot_acquire(state, cid, self._sse,
+                                    owner=self._slot_owner)
+            if not got:
+                self._sse({"type": "error", "queued_out": True,
+                           "message": {
+                               "queue_full": "мозг занят, а очередь из %s "
+                                             "вопросов заполнена — "
+                                             "дождитесь ответа" % MAX_QUEUE,
+                               "cancelled": "вопрос снят с очереди",
+                               "timeout": "пока дошла очередь, прошло %s "
+                                          "минут — вопрос снят"
+                                          % (SLOT_WAIT_S // 60),
+                           }.get(why, why)})
+                return
 
             # гибридный мозг: локально или облако
             brain, cloud_model = cloud_mod.decide_brain(
@@ -2120,14 +2323,14 @@ def make_handler(ui_dir: Path, store, llama, state, services):
             messages += [{"role": m["role"], "content": m["content"]} for m in picked
                          if m["role"] in ("user", "assistant")]
 
-            self._sse_start()
             self._sse({"type": "meta", "conversation_id": cid,
                        "user_message": user_msg, "brain": brain,
                        "cloud_model": cloud_model or ""})
 
-            cancel_event = state["cancel"]
+            # слот уже взят (и SSE открыт) выше; сбрасывать флаг отмены можно
+            # только теперь: иначе висящий в очереди запрос стёр бы отмену
+            # генерации, которая идёт прямо сейчас
             cancel_event.clear()
-            state["generating"] = True
             state["approval_t0"] = time.time()
             t0 = time.time()
             ntok = 0
@@ -2231,7 +2434,7 @@ def make_handler(ui_dir: Path, store, llama, state, services):
             except Exception as e:
                 err = str(e)
             finally:
-                state["generating"] = False
+                slot_release(state, getattr(self, "_slot_owner", None))
 
             if err:
                 if text.strip() and not private_turn:
@@ -2462,6 +2665,17 @@ def serve(ui_dir: Path, store, llama, state, data_dir: Path, base_dir: Path,
                      if m["role"] in ("user", "assistant")]
         if llama_.state != "ready":
             return "Мозг ещё просыпается — попробуй через минуту."
+        # Один генеративный слот на все входы: иначе сообщение из Telegram
+        # стартует параллельно с ответом в окне, и два клиента делят одну
+        # модель как повезёт. Очередь здесь короткая: чат в мессенджере
+        # переживёт «занято», но не зависший на минуты ответ.
+        owner = threading.get_ident()
+        gen_state_fill(state)
+        got, why = slot_acquire(state, conv["id"], lambda ev: None,
+                                owner=owner, wait_s=PLATFORM_WAIT_S)
+        if not got:
+            return "Raven сейчас занят другим запросом (" + why + ") — " \
+                   "напиши ещё раз через минуту."
         try:
             res = llama_.chat_stream(
                 messages, settings_.get("temperature", 0.5),
@@ -2472,6 +2686,8 @@ def serve(ui_dir: Path, store, llama, state, data_dir: Path, base_dir: Path,
             reply = res["content"]
         except Exception as e:
             reply = f"Ошибка мозга: {e}"
+        finally:
+            slot_release(state, owner)
         if reply.strip():
             store_.add_message(conv["id"], "assistant", reply)
         return reply or "(пусто)"

@@ -373,6 +373,13 @@ body {
 @keyframes aring {
   0% { stroke-opacity: .9; } 70% { stroke-opacity: .1; } 100% { stroke-opacity: .9; }
 }
+/* запрос ждёт свою очередь к модели: медленно тускнеет, а не пульсирует */
+.waiting-dim { animation: adim 2.4s ease-in-out infinite; }
+@keyframes adim { 50% { opacity: .45; } }
+.queue-notice {
+  font-size: 12px; color: var(--accent2); font-style: italic;
+  padding: 2px 0 6px;
+}
 
 /* ============ артефакты ============ */
 .artifact {
