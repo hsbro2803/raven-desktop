@@ -108,7 +108,9 @@ DEFAULT_SETTINGS = {
     "agent_roots": "",                       # разрешённые корни для файлов, через ;
     "auto_memory": True,                     # авто-извлечение фактов из диалогов
     "knowledge_inject": True,                # подмешивать знания к вопросу
-    "cloud_enabled": False,                  # гибридный мозг
+    # "cloud_enabled" удалён: переключатель мозга живёт в router_mode
+    # (local | cloud | auto) и в наличии openrouter_key. Ключ, который никто
+    # не читает и не пишет, — это вранье в настройках, а не настройка.
     "openrouter_key": "",                    # ключ OpenRouter (локально)
     "cloud_model": "anthropic/claude-3.5-haiku",
     "router_mode": "local",                  # local | cloud | auto
@@ -134,7 +136,16 @@ DEFAULT_SETTINGS = {
     "native_window": True,
     # ---- волна 16: русская речь ----
     "stt_engine": "auto",                    # auto | whisper | gigaam
+    # ---- волна 17: вложения и проект ----
+    # ОБЯЗАТЕЛЬНО быть здесь: save_settings() пишет только ключи из
+    # DEFAULT_SETTINGS. project_dir туда не попадал, поэтому выбранный
+    # проект молча терялся при перезапуске Raven.
+    "project_dir": "",                       # активная папка проекта
 }
+
+# Ключи, которые живут ТОЛЬКО в рабочей копии settings внутри запроса
+# и специально не сохраняются (протухшие пути к вложениям никому не нужны).
+RUNTIME_ONLY_SETTINGS = {"_extra_roots"}
 
 
 class Store:
@@ -288,6 +299,26 @@ class Store:
             self._conn.commit()
         return {"id": mid, "content": content, "source": source, "kind": kind}
 
+    def list_lessons(self, limit=10):
+        """
+        Уроки — то, что владелец явно просил учесть.
+
+        Здесь был рассинхрон двух поколений кода: автоизвлечение писало урок
+        как source="lesson" (kind остался "fact"), а /api/feedback — как
+        kind="lesson" (source "model"). Читатели искали каждый по своему
+        признаку, поэтому в системный промпт попадала только половина уроков,
+        и ни один из них не терялся громко. Берём оба признака.
+        """
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, content, created_at, source, kind, conf, hits FROM memories "
+                "WHERE kind='lesson' OR source='lesson' "
+                "ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+        out = [{"id": r[0], "content": r[1], "created_at": r[2], "source": r[3],
+                "kind": r[4], "conf": r[5], "hits": r[6]} for r in rows]
+        out.reverse()          # старые первыми: модель читает их как нарастающий опыт
+        return out
+
     def bump_memory(self, mid):
         with self._lock:
             self._conn.execute(
@@ -355,57 +386,16 @@ class Store:
             dest.close()
 
     # ---------- фидбэк ▲▼ ----------
-    def add_feedback(self, mid, cid, up):
-        with self._lock:
-            self._conn.execute(
-                "INSERT INTO feedback (message_id, conversation_id, up, created_at) "
-                "VALUES (?,?,?,?)", (mid, cid, int(up), time.time()))
-            self._conn.commit()
-
+    # ВАЖНО: раньше здесь лежали дубли add_feedback/reminders_* под ПРЕДЫДУЩУЮ
+    # схему (колонки up, due_at, repeat_min, done). Их перекрывали определения
+    # живой генерации ниже по файлу, поэтому они никогда не исполнялись, но
+    # любой вызов упал бы на OperationalError. Удалены как мёртвый код.
+    # XP живёт в usermeta ("xp"), см. backend /api/lesson — не здесь.
     def has_feedback(self, mid):
         with self._lock:
             r = self._conn.execute(
                 "SELECT COUNT(*) FROM feedback WHERE message_id=?", (mid,)).fetchone()
         return bool(r[0])
-
-    def add_xp(self, n):
-        st = self.load_settings()
-        st["_xp"] = int(st.get("_xp", 0)) + int(n)
-        self.settings_path.write_text(
-            json.dumps(st, ensure_ascii=False, indent=2), "utf-8")
-        return st["_xp"]
-
-    # ---------- напоминания ----------
-    def reminders_list(self, include_done=False):
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT id, text, due_at, repeat_min, done FROM reminders "
-                + ("" if include_done else "WHERE done=0 ")
-                + "ORDER BY due_at").fetchall()
-        return [{"id": r[0], "text": r[1], "due_at": r[2],
-                 "repeat_min": r[3], "done": r[4]} for r in rows]
-
-    def reminders_add(self, text, due_at, repeat_min=0):
-        with self._lock:
-            cur = self._conn.execute(
-                "INSERT INTO reminders (text, due_at, repeat_min) VALUES (?,?,?)",
-                (text, due_at, repeat_min))
-            self._conn.commit()
-        return {"id": cur.lastrowid, "text": text, "due_at": due_at,
-                "repeat_min": repeat_min}
-
-    def reminders_mark_done(self, rid):
-        with self._lock:
-            row = self._conn.execute(
-                "SELECT repeat_min, due_at FROM reminders WHERE id=?", (rid,)).fetchone()
-            if row and row[0]:
-                self._conn.execute(
-                    "UPDATE reminders SET due_at=? WHERE id=?",
-                    (time.time() + row[0] * 60, rid))
-            else:
-                self._conn.execute(
-                    "UPDATE reminders SET done=1 WHERE id=?", (rid,))
-            self._conn.commit()
 
     # ---------- meta / XP ----------
     def get_meta(self, key, default=""):

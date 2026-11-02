@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Менеджер «мозга» I.R.: управляет процессом llama-server с моделью ir-7b."""
 import json
+import logging
 import re
 import secrets
 import shutil
@@ -14,8 +15,26 @@ from pathlib import Path
 CREATE_NO_WINDOW = 0x08000000 if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
 
 
+_log = logging.getLogger("raven.llama")
+
+
 def log(*args):
-    print("[llama]", *args, flush=True)
+    """Общий печать-совместимый хелпер: раньше print() в --windowed exe
+    пропадал в никуда, теперь то же самое едет в raven.log."""
+    _log.info(" ".join(str(a) for a in args))
+
+
+def normalize_thinking(value) -> bool:
+    """
+    В настройках thinking может быть False/True/"auto". Непустая строка
+    "auto" — истина, поэтому bool("auto") молча включал «думать вслух»
+    на каждом запросе. Здесь трактуем строку явно: истина только для
+    явных включателей; «auto» должен разрешить backend.resolve_thinking
+    до того, как дело дойдёт до llama-server.
+    """
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ("on", "true", "1", "yes", "вкл")
 
 
 def find_nvidia_smi():
@@ -63,7 +82,49 @@ class LlamaManager:
         self._last_settings = {}
         self._auto_restarts = 0
         self.on_event = None  # callback(text) — тосты для UI
+        # /tokenize: точный размер контекста. Кэш по тексте, флаг «не трогать»
+        # ставится после первого сбоя, чтобы не бить таймаутами по каждому
+        # сообщению на сервере, где эндпоинта нет.
+        self._tok_cache = {}
+        self._tokenize_works = True
         threading.Thread(target=self._watch_loop, daemon=True).start()
+
+    def count_tokens(self, text):
+        """
+        Сколько токенов занимает текст — по-настоящему, через /tokenize
+        запущенного llama-server.
+
+        Раньше бюджет контекста мерился СИМВОЛАМИ (n_ctx * 2). Для кириллицы
+        у Qwen это 1.5–2 символа на токен, то есть оценка оптимистичная в
+        разы: диалог «влезал» по расчёту, а резал его уже сервер, молча
+        съедая начало. None — если /tokenize недоступен; вызывающий код тогда
+        возвращается к символьной оценке.
+        """
+        if not text:
+            return 0
+        if not self._tokenize_works or self.state != "ready":
+            return None
+        key = (len(text), hash(text))
+        hit = self._tok_cache.get(key)
+        if hit is not None:
+            return hit
+        try:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{self.port}/tokenize",
+                data=json.dumps({"content": text, "add_special": False,
+                                 "special": False}).encode("utf-8"),
+                headers=self._headers(), method="POST")
+            with urllib.request.urlopen(req, timeout=3) as r:
+                obj = json.loads(r.read())
+            n = int(obj.get("count") or len(obj.get("tokens") or []))
+        except Exception as e:
+            _log.info("/tokenize недоступен (%s) — считаем бюджет по символам", e)
+            self._tokenize_works = False
+            return None
+        if len(self._tok_cache) >= 512:
+            self._tok_cache.clear()
+        self._tok_cache[key] = n
+        return n
 
     def _notify(self, text):
         if self.on_event:
@@ -347,7 +408,8 @@ class LlamaManager:
             "top_p": float(top_p),
             "max_tokens": int(n_predict),
         }
-        body["chat_template_kwargs"] = {"enable_thinking": bool(thinking)}
+        # thinking обязан приехать честным bool (см. backend.resolve_thinking)
+        body["chat_template_kwargs"] = {"enable_thinking": normalize_thinking(thinking)}
         if tools:
             body["tools"] = tools
             body["tool_choice"] = "auto"

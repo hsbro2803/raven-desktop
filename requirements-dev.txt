@@ -1,0 +1,6 @@
+# Зависимости только для проверки кода. Сам Raven работает без них:
+# лёгкие weights не тянутся, тесты не требуют GPU.
+#
+#   python -m pip install -r requirements-dev.txt
+#   cd src && python -m pytest -q
+pytest>=8

@@ -11,6 +11,7 @@
 Паттерн RAG — из awesome-llm-apps (rag_tutorials), хранение своё.
 """
 import json
+import logging
 import re
 import secrets
 import sqlite3
@@ -182,11 +183,13 @@ class Knowledge:
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (cur,))
             self._conn.commit()
             if n:
-                print(f"[knowledge] эмбеддер сменился ({stored} -> {cur}), "
-                      f"переиндексирую {n} чанков…", flush=True)
+                logging.getLogger("raven.knowledge").info(
+                    "эмбеддер сменился (%s -> %s), переиндексирую %d чанков…",
+                    stored, cur, n)
                 threading.Thread(target=self._reindex_all, daemon=True).start()
         except Exception as e:
-            print("[knowledge] версия эмбеддера:", e, flush=True)
+            logging.getLogger("raven.knowledge").warning(
+                "не удалось сверить версию эмбеддера: %s", e)
 
     def _reindex_all(self):
         try:
@@ -201,9 +204,11 @@ class Knowledge:
                         "UPDATE knowledge_chunks SET embedding=? WHERE id=?",
                         (self._pack(v), cid))
                 self._conn.commit()
-            print(f"[knowledge] переиндексация готова: {len(rows)} чанков", flush=True)
+            logging.getLogger("raven.knowledge").info(
+                "переиндексация готова: %d чанков", len(rows))
         except Exception as e:
-            print("[knowledge] переиндексация не удалась:", e, flush=True)
+            logging.getLogger("raven.knowledge").warning(
+                "переиндексация не удалась: %s", e)
 
     # ---------- эмбеддинги ----------
     def _try_start_embeddings(self, llama_dir, embed_dir):

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """HTTP-бэкенд Raven: раздаёт UI и REST/SSE API для окна приложения."""
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -25,6 +26,11 @@ from raven_protocol import MOOD_META, parse_raven_reply, strip_for_speech
 APP_NAME = "Raven"
 START_TS = time.time()
 BRAIN_NAME = "I.R."
+
+# print() в собранном Raven.exe (--windowed, без консоли) уходит в никуда:
+# всё важное, что писал бэкенд, не попадало ни в raven.log, ни пользователю.
+# Логгер настраивает raven.setup_logging() — общий файл с ротацией.
+log = logging.getLogger("raven.backend")
 
 
 def artifact_protocol() -> str:
@@ -117,16 +123,37 @@ def find_free_port(start: int, tries: int = 30) -> int:
     return start
 
 
-def _style_directive(settings):
-    """Стиль общения из выученной шкалы (кратко↔подробно)."""
-    verb = float(settings.get("_style_verb", 0))
-    if verb <= -0.35:
-        return "Отвечай ОЧЕНЬ кратко — владельцу хватает сути, без вступлений."
-    if verb <= -0.15:
-        return "Отвечай кратко и по делу."
-    if verb >= 0.35:
-        return "Отвечай развёрнуто и подробно — владельцу нравятся детали."
-    return ""
+def _style_directive(store):
+    """
+    Стиль общения из выученной шкалы: голоса ▲▼ двигают style_verb /
+    style_warm в usermeta (см. /api/feedback).
+
+    ЕДИНСТВЕННАЯ реализация. Раньше таких блоков было три: два живых с
+    порогами ±0.2 (в build_system_prompt и build_platform_prompt) и один
+    мёртвый, который читал settings["_style_verb"] — ключ, куда никто не
+    писал. Два живых могли выдать противоречивые указания в одном промпте.
+    """
+    try:
+        verb = float(store.get_meta("style_verb", "0"))
+        warm = float(store.get_meta("style_warm", "0"))
+    except (TypeError, ValueError, AttributeError):
+        return ""
+    style = []
+    if verb <= -0.5:
+        style.append("Отвечай ОЧЕНЬ кратко — владельцу хватает сути, без вступлений")
+    elif verb <= -0.2:
+        style.append("Отвечай кратко и по существу")
+    elif verb >= 0.5:
+        style.append("Отвечай развёрнуто и подробно — владельцу нравятся детали")
+    elif verb >= 0.2:
+        style.append("Отвечай развёрнуто")
+    if warm >= 0.2:
+        style.append("держи тёплый дружелюбный тон")
+    elif warm <= -0.2:
+        style.append("держи сухой деловой тон")
+    if not style:
+        return ""
+    return "Стиль общения (выучен из ваших оценок): " + "; ".join(style) + "."
 
 
 RANKS = [(110, "ЕДИНЕНИЕ"), (60, "СИМБИОЗ"), (30, "ДОВЕРИЕ"),
@@ -153,106 +180,95 @@ PERSONAS = {
 
 def build_platform_prompt(settings, store, query, knowledge):
     """Системный промпт для внешних клиентов: персона + стиль + память +
-    знания. Без артефакт-протокола и mood/mem-тегов — наружу чистый текст."""
-    parts = [settings.get("system_prompt", "")]
+    знания. Без артефакт-протокола и mood/mem-тегов — наружу чистый текст.
+
+    Тот же порядок, что в build_system_prompt: сперва всё, что не зависит от
+    вопроса, в хвосте — подобранная по смыслу память и фрагменты знаний.
+    """
+    head = [settings.get("system_prompt", "")]
+    persona = PERSONAS.get(settings.get("persona", "ir"), "")
+    if persona:
+        head.append(persona)
+    head.append(f"Текущая дата: {time.strftime('%d.%m.%Y')}.")
+    tail = []
     try:
-        verb = float(store.get_meta("style_verb", "0"))
-        warm = float(store.get_meta("style_warm", "0"))
-        style = []
-        if verb <= -0.2:
-            style.append("Отвечай кратко и по существу")
-        elif verb >= 0.2:
-            style.append("Отвечай развёрнуто и подробно")
-        if warm >= 0.2:
-            style.append("держи тёплый дружелюбный тон")
-        elif warm <= -0.2:
-            style.append("держи сухой деловой тон")
-        if style:
-            parts.append("Стиль общения: " + "; ".join(style) + ".")
-        lessons = store.list_memories(kind="lesson", limit=5)
+        directive = _style_directive(store)
+        if directive:
+            tail.append(directive)
+        lessons = store.list_lessons(limit=5)
         if lessons:
-            parts.append("Уроки от владельца (следуй им):" + chr(10)
-                         + chr(10).join("- " + l["content"] for l in lessons))
+            tail.append("Уроки от владельца (следуй им):" + chr(10)
+                        + chr(10).join("- " + l["content"] for l in lessons))
         memories = store.list_memories()
         if memories:
             if knowledge is not None and len(memories) > 12 and query:
                 memories = knowledge.rank_memories(query, memories, top_k=12)
-            parts.append("Память о пользователе:" + chr(10)
-                         + chr(10).join("- " + m["content"] for m in memories[:20]))
+            tail.append("Память о пользователе:" + chr(10)
+                        + chr(10).join("- " + m["content"] for m in memories[:20]))
         if knowledge is not None and query:
             hits = knowledge.search(query, top_k=3)
             if hits:
-                parts.append("Фрагменты из базы знаний (используй, если уместно):"
-                             + chr(10) + chr(10).join(
-                                 f"[{h['doc']}]\n{h['text'][:900]}" for h in hits))
+                tail.append("Фрагменты из базы знаний (используй, если уместно):"
+                            + chr(10) + chr(10).join(
+                                f"[{h['doc']}]\n{h['text'][:900]}" for h in hits))
     except Exception:
         pass
-    persona = PERSONAS.get(settings.get("persona", "ir"), "")
-    if persona:
-        parts.append(persona)
-    parts.append(f"Текущая дата: {time.strftime('%d.%m.%Y')}.")
-    return "\n".join(parts)
+    return "\n".join(head + tail)
+
+
+def _ctx_counter(llama, chars_per_token=2.0):
+    """
+    count(text) → размер в токенах.
+
+    Если llama-server отвечает на /tokenize — считаем точно. Если нет (сервер
+    ещё не поднялся, эндпоинта нет в этой сборке, запрос не дождался ответа) —
+    возвращаем символьную оценку: для кириллицы примерно 2 символа на токен, та
+    же оценка, что стояла в коде раньше. Оценка грубая, но монотонная: хуже
+    недооценить бюджет, чем переоценить, — поэтому делитель не занижаем.
+    """
+    def count(text):
+        n = None
+        try:
+            if text and hasattr(llama, "count_tokens"):
+                n = llama.count_tokens(text)
+        except Exception:
+            n = None
+        if n is None:
+            return max(1, int(len(text or "") / chars_per_token))
+        return n
+    return count
 
 
 def build_system_prompt(settings, store, query="", knowledge=None):
-    # проверено на ir-7b: протокол артефактов должен идти ПЕРВЫМ блоком
-    # системного промпта, иначе модель его игнорирует
-    parts = [artifact_protocol(), settings.get("system_prompt", "")]
+    """
+    Системный промпт для диалога.
+
+    Порядок блоков — часть механизма, а не косметика:
+
+    1. Протокол артефактов обязан идти ПЕРВЫМ: проверено на ir-7b, дальше по
+       тексту модель его теряет.
+    2. Затем всё, что НЕ зависит от вопроса: уроки, инструкции инструментов,
+       персона, границы папок, дата, требование mood-тега. llama-server
+       переиспользует KV-кэш по общему префиксу, а агентский цикл зовёт
+       модель до 12 раз с одним и тем же префиксом — лишняя перечтайка начала
+       промпта стоит дороже самого ответа.
+    3. В хвост — только то, что меняется от запроса к запросу: подобранная по
+       смыслу память и выученный стиль. Они не должны разрывать префикс.
+
+    Раньше блоки шли вперемешку (память — между протоколом и инструментами),
+    а уроки добавлялись ДВАЖДЫ разными читателями, каждый со своим фильтром.
+    """
+    head = [artifact_protocol(), settings.get("system_prompt", "")]
     try:
-        verb = float(store.get_meta("style_verb", "0"))
-        warm = float(store.get_meta("style_warm", "0"))
-        style = []
-        if verb <= -0.2:
-            style.append("Отвечай кратко и по существу")
-        elif verb >= 0.2:
-            style.append("Отвечай развёрнуто и подробно")
-        if warm >= 0.2:
-            style.append("держи тёплый дружелюбный тон")
-        elif warm <= -0.2:
-            style.append("держи сухой деловой тон")
-        if style:
-            parts.append("Стиль общения (выучен из ваших оценок): "
-                         + "; ".join(style) + ".")
-        lessons = store.list_memories(kind="lesson", limit=5)
+        lessons = store.list_lessons(limit=10)
         if lessons:
-            parts.append("Уроки от владельца (обязательно следуй им):" + chr(10)
-                         + chr(10).join("- " + l["content"] for l in lessons))
+            head.append("УРОКИ (что владелец просил учесть — соблюдай строго):"
+                        + chr(10)
+                        + chr(10).join("- " + l["content"] for l in lessons))
     except Exception:
         pass
-    lines = []
-    memories = store.list_memories()
-    if memories:
-        # память 2.0: при эмбеддингах — топ по смыслу, иначе свежие;
-        # уроки всегда идут отдельным блоком и не вытесняются
-        lessons = [m for m in memories if m.get("source") == "lesson"]
-        regular = [m for m in memories if m.get("source") != "lesson"]
-        if knowledge is not None and len(regular) > 12 and query:
-            regular = knowledge.rank_memories(query, regular, top_k=12)
-        if regular:
-            lines.append("Долговременная память (факты о пользователе, учитывай их):")
-            for m in regular[:40]:
-                lines.append(f"- {m['content']}")
-        if lessons:
-            lines.append("УРОКИ (что владелец просил учесть — соблюдай строго):")
-            for m in lessons[-10:]:
-                lines.append(f"- {m['content']}")
-    persona = PERSONAS.get(settings.get("persona", "ir"), "")
-    if persona:
-        lines.append(persona)
-    if settings.get("project_dir"):
-        lines.append("Активный проект пользователя: "
-                     + settings["project_dir"]
-                     + " — файлы этой папки можно читать инструментами "
-                       "read_file/list_dir/search_files.")
-    if settings.get("_extra_roots"):
-        lines.append("Прикреплённые файлы лежат в: "
-                     + ", ".join(settings["_extra_roots"]))
-    lines.append(f"Текущая дата: {time.strftime('%d.%m.%Y')}.")
-    style = _style_directive(settings)
-    if style:
-        lines.append(style)
     if settings.get("agent_tools", True):
-        lines.append(
+        head.append(
             "У тебя есть инструменты (файлы, команды, калькулятор, поиск по знаниям). "
             "Пользуйся ими, когда нужно узнать что-то с компьютера пользователя, точно "
             "посчитать или выполнить действие. ЛЮБУЮ арифметику с числами делай ТОЛЬКО "
@@ -264,13 +280,13 @@ def build_system_prompt(settings, store, query="", knowledge=None):
             "Инструменты — только для реальных действий на диске этого компьютера "
             "(сохранить файл пользователю, выполнить команду)."
         )
-        lines.append(
+        head.append(
             "Для картинок по описанию есть generate_image (локальный Stable "
             "Diffusion): вызови её с детальным промптом на английском — "
             "картинка сама появится в чате, дублировать её в ответе не нужно."
         )
         if settings.get("hands_enabled", True):
-            lines.append(
+            head.append(
                 "У тебя есть «руки» — инструменты экрана: screen_find находит элемент "
                 "по описанию и возвращает координаты центра, screen_click / screen_type / "
                 "screen_key / screen_scroll / screen_drag выполняют действие. Схема: "
@@ -280,10 +296,53 @@ def build_system_prompt(settings, store, query="", knowledge=None):
                 "одобрения пользователя. После действия можешь сделать screenshot и "
                 "проверить результат глазами."
             )
-    lines.append("Обязательно: в самом конце КАЖДОГО ответа ставь ровно один тег "
-                 "настроения по своим чувствам от запроса: <<mood:calm>> / "
-                 "<<mood:focused>> / <<mood:excited>> / <<mood:mischievous>> / <<mood:sleepy>>")
-    return "\n".join(parts) + "\n\n" + "\n".join(lines)
+    persona = PERSONAS.get(settings.get("persona", "ir"), "")
+    if persona:
+        head.append(persona)
+    if settings.get("project_dir"):
+        head.append("Активный проект пользователя: "
+                    + settings["project_dir"]
+                    + " — файлы этой папки можно читать инструментами "
+                      "read_file/list_dir/search_files.")
+    # Модель должна знать свои границы, иначе лезет в случайные пути и
+    # получает PermissionError, которого можно было избежать одним предложением.
+    _roots = tools_def._allowed_roots(settings)
+    if _roots:
+        head.append("Разрешённые папки для чтения и записи: "
+                    + ", ".join(_roots)
+                    + " — за их пределы инструменты файла не выпускают.")
+    else:
+        head.append("Разрешённых папок для файлов сейчас нет (Настройки → "
+                    "«Разрешённые папки»). Если просят поработать с файлами — "
+                    "объясни это и предложи их указать, не угадывай пути.")
+    if settings.get("_extra_roots"):
+        head.append("Прикреплённые файлы лежат в: "
+                    + ", ".join(settings["_extra_roots"]))
+    head.append(f"Текущая дата: {time.strftime('%d.%m.%Y')}.")
+    head.append("Обязательно: в самом конце КАЖДОГО ответа ставь ровно один тег "
+                "настроения по своим чувствам от запроса: <<mood:calm>> / "
+                "<<mood:focused>> / <<mood:excited>> / <<mood:mischievous>> / <<mood:sleepy>>")
+
+    # хвост: зависит от запроса — он специально после стабильного префикса
+    tail = []
+    memories = store.list_memories()
+    if memories:
+        # память 2.0: при эмбеддингах — топ по смыслу, иначе свежие;
+        # уроки идут отдельным блоком в начале и не вытесняются памятью
+        regular = [m for m in memories
+                   if m.get("source") != "lesson" and m.get("kind") != "lesson"]
+        if knowledge is not None and len(regular) > 12 and query:
+            regular = knowledge.rank_memories(query, regular, top_k=12)
+        if regular:
+            tail.append("Долговременная память (факты о пользователе, учитывай их):")
+            for m in regular[:40]:
+                tail.append(f"- {m['content']}")
+    style = _style_directive(store)
+    if style:
+        tail.append(style)
+    if not tail:
+        return "\n".join(head)
+    return "\n".join(head) + "\n\n" + "\n".join(tail)
 
 
 AUTO_ON = ("код", "скрипт", "баг", "ошибк", "функци", "api", "sql", "regex",
@@ -407,6 +466,17 @@ def auto_thinking(text: str):
     return None
 
 
+def resolve_thinking(value, probe: str = "") -> bool:
+    """
+    В настройках thinking = False | True | "auto". Ниже по стеку
+    (llama-server, облако) нужен честный bool — иначе "auto" превращается
+    в "всегда думаем" просто потому, что непустая строка истинна.
+    """
+    if isinstance(value, str) and value.strip().lower() == "auto":
+        return bool(auto_thinking(probe))
+    return bool(value)
+
+
 def auto_extract_memory(store, llama, cid, brain, cloud_model, settings):
     """Память 2.0: тихо извлекаем 1-2 устойчивых факта из последнего обмена."""
     try:
@@ -452,7 +522,10 @@ def lesson_async(store, llama, user_text, answer_text):
         ], max_tokens=80, temperature=0.3)
         lesson = lesson.strip().strip(chr(34)).strip()
         if 10 <= len(lesson) <= 200:
-            store.add_memory("Урок: " + lesson, source="lesson")
+            # kind="lesson" обязательно: без него урок находился только
+            # фильтром по source, а читатель вида list_memories(kind="lesson")
+            # его не видел
+            store.add_memory("Урок: " + lesson, source="lesson", kind="lesson")
     except Exception:
         pass
 
@@ -613,6 +686,41 @@ def make_handler(ui_dir: Path, store, llama, state, services):
         def log_message(self, fmt, *args):
             pass
 
+        # ---------- привратник ----------
+        # До этого do_OPTIONS отвечал Access-Control-Allow-Origin: * на ЛЮБОЙ
+        # путь, поэтому preflight проходил у любой страницы, а все /api/* были
+        # без аутентификации. Итог: страница в браузере могла сама одобрить
+        # карточку «Разрешить выполнить команду» (POST /api/approve с id вида
+        # call_0) и получить run_command/write_file от имени пользователя.
+        # Браузер не умеет подделать Origin — проверяем его и принимаем только
+        # наш же интерфейс (127.0.0.1/localhost на нашем порту) или его
+        # отсутствие (не-браузерные клиенты: RavenWindow-сторож, raven.bat,
+        # Telegram-модуль, тесты).
+        def _is_own_origin(self):
+            origin = (self.headers.get("Origin") or "").strip()
+            if not origin or origin == "null":
+                return origin == ""
+            try:
+                parsed = urllib.parse.urlparse(origin)
+            except ValueError:
+                return False
+            if parsed.scheme not in ("http", "https"):
+                return False
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            return (parsed.hostname in ("127.0.0.1", "localhost", "::1")
+                    and port == self.server.server_address[1])
+
+        def _api_gate(self, path):
+            """True — запрос отвергнут и ответ уже отправлен."""
+            if not path.startswith("/api/"):
+                return False
+            if self._is_own_origin():
+                return False
+            log.warning("отклонён запрос к %s от чужого Origin: %r",
+                        path, self.headers.get("Origin"))
+            self._json({"error": "чужой источник запроса отклонён"}, 403)
+            return True
+
         def _send(self, code, body: bytes, ctype="application/json; charset=utf-8", extra=None):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
@@ -666,17 +774,29 @@ def make_handler(ui_dir: Path, store, llama, state, services):
             self._send(200, p.read_bytes(), ctype, {"Cache-Control": "no-cache"})
 
         def do_OPTIONS(self):
+            path = urllib.parse.urlparse(self.path).path
             self.send_response(204)
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers",
-                             "Authorization, Content-Type")
+            # Раньше здесь стоял wildcard "*" на любой путь: preflight проходил
+            # у любой страницы в интернете, и /api/* (без ключа) становились
+            # доступными чужому JS. Preflight теперь только там, где он
+            # задуман: платформа /v1 (она под ключом) и наш собственный UI.
+            if path.startswith("/v1") or self._is_own_origin():
+                origin = (self.headers.get("Origin") or "").strip()
+                if origin:
+                    self.send_header("Access-Control-Allow-Origin", origin)
+                    self.send_header("Vary", "Origin")
+                self.send_header("Access-Control-Allow-Methods",
+                                 "GET, POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers",
+                                 "Authorization, Content-Type")
             self.send_header("Content-Length", "0")
             self.end_headers()
 
         # ---------- роутинг ----------
         def do_GET(self):
             path = urllib.parse.urlparse(self.path).path
+            if self._api_gate(path):
+                return
             if path == "/" or path == "/index.html":
                 return self._file("index.html", "text/html; charset=utf-8")
             static = {
@@ -837,6 +957,8 @@ def make_handler(ui_dir: Path, store, llama, state, services):
 
         def do_POST(self):
             path = urllib.parse.urlparse(self.path).path
+            if self._api_gate(path):
+                return
             try:
                 if path == "/api/chat":
                     return self.route_chat()
@@ -909,15 +1031,23 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     blocks = []
                     blocks.append("Погода: " + (_fetch_weather(city) if city
                                    else "город не задан (Настройки)"))
-                    rems = [r for r in store.reminders_list()
-                            if not r.get("done")]
-                    if rems:
+                    # живая схема напоминаний: at / every / fired
+                    # (раньше читались due_at и done — колонок нет, поэтому
+                    # даты в брифинге не показывались никогда, а fired не
+                    # фильтровался: «выполненное» лезло в утреннюю сводку)
+                    live = [r for r in store.reminders_list()
+                            if not r.get("fired")]
+                    live.sort(key=lambda r: (r["at"] is None,
+                                             r["at"] or time.time()))
+                    if live:
                         rows = []
-                        for r in rems[:5]:
-                            due = (" (до " + time.strftime(
-                                "%d.%m %H:%M", time.localtime(r["due_at"]))
-                                + ")") if r.get("due_at") else ""
-                            rows.append("- " + r["text"] + due)
+                        for r in live[:5]:
+                            when = (" (на " + time.strftime(
+                                "%d.%m %H:%M", time.localtime(r["at"]))
+                                + ")") if r.get("at") else ""
+                            again = (" · каждые " + r["every"]) \
+                                if r.get("every") else ""
+                            rows.append("- " + r["text"] + when + again)
                         blocks.append("Дела и напоминания:\n" + "\n".join(rows))
                     else:
                         blocks.append("Дела: напоминаний нет.")
@@ -952,8 +1082,9 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 if path == "/api/approve":
                     body = self._body()
                     pid = str(body.get("id", ""))
-                    print(f"[approve] запрос id={pid!r} pending={list(state['pending'])}",
-                          flush=True)
+                    # id подтверждения — теперь секрет, в лог только префикс
+                    log.debug("approve: запрос %s… (ожидает %d)",
+                              (pid or "")[:8], len(state["pending"]))
                     if pid in state["pending"]:
                         state["pending"][pid]["approved"] = bool(body.get("approved"))
                         state["pending"][pid]["event"].set()
@@ -1335,6 +1466,19 @@ def make_handler(ui_dir: Path, store, llama, state, services):
 
         def do_DELETE(self):
             path = urllib.parse.urlparse(self.path).path
+            if self._api_gate(path):
+                return
+
+            def num_id(prefix):
+                """id из пути как int или None: раньше int("abc") давало 500
+                вместо честного 400 — кривая ссылка это плохой запрос, а не
+                авария сервера."""
+                raw = path[len(prefix):]
+                try:
+                    return int(raw)
+                except ValueError:
+                    return None
+
             try:
                 if path.startswith("/api/conversations/"):
                     store.delete_conversation(path.split("/")[3])
@@ -1343,12 +1487,21 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     store.delete_memory(path.split("/")[3])
                     return self._json({"ok": True})
                 if path.startswith("/api/knowledge/"):
-                    knowledge.delete_document(int(path.split("/")[3]))
+                    did = num_id("/api/knowledge/")
+                    if did is None:
+                        return self._json({"error": "id должен быть числом"}, 400)
+                    knowledge.delete_document(did)
                     return self._json({"ok": True})
                 if path.startswith("/api/reminders/"):
-                    store.reminders_delete(int(path.split("/")[3]))
+                    rid = num_id("/api/reminders/")
+                    if rid is None:
+                        return self._json({"error": "id должен быть числом"}, 400)
+                    store.reminders_delete(rid)
                     return self._json({"ok": True})
+            except BrokenPipeError:
+                pass
             except Exception as e:
+                log.warning("DELETE %s упал: %s", path, e)
                 return self._json({"error": str(e)}, 500)
             return self._json({"error": "not found"}, 404)
 
@@ -1641,7 +1794,7 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     settings.get("temperature", 0.5),
                     settings.get("top_p", 0.95),
                     int(body.get("max_tokens") or settings.get("n_predict", 2048)),
-                    settings.get("thinking", False),
+                    resolve_thinking(settings.get("thinking", False), last_user),
                     on_token, cancel, tools=None)
             except Exception as e:
                 if stream:
@@ -1771,8 +1924,8 @@ def make_handler(ui_dir: Path, store, llama, state, services):
         def _register_approval(self, call_id):
             ev = threading.Event()
             state["pending"][call_id] = {"event": ev, "approved": False}
-            print(f"[approve] зарегистрирован: {call_id!r} (всего: {list(state['pending'])})",
-                  flush=True)
+            log.debug("approve: карточка для %s… (в очереди %d)",
+                      call_id[:8], len(state["pending"]))
             return ev
 
         def _wait_approval(self, call_id, cancel_event):
@@ -1825,15 +1978,15 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 return self._json({"error": "пустое сообщение"}, 400)
 
             settings = store.load_settings()
+            # история нужна ДО решения о глубине мышления: до правки ниже
+            # строки читались на line-1, где history ещё не была присвоена
+            history = store.get_messages(cid)
             # авто-глубина мышления
             think_cfg = settings.get("thinking", False)
             if think_cfg == "auto":
                 settings = dict(settings)
                 probe = content or (history[-1]["content"] if history else "")
-                settings["thinking"] = auto_thinking(probe)
-                if settings["thinking"] is None:
-                    settings["thinking"] = False
-            history = store.get_messages(cid)
+                settings["thinking"] = resolve_thinking("auto", probe)
             private_turn = bool(body.get("private")) or \
                 bool(settings.get("private_mode"))
             if regenerate:
@@ -1860,13 +2013,46 @@ def make_handler(ui_dir: Path, store, llama, state, services):
             brain, cloud_model = cloud_mod.decide_brain(
                 settings, llama, store, content or (history[-1]["content"] if history else ""))
 
-            # контекст: компакция вместо грубой обрезки (референс deepseek-harness)
-            budget_total = int(settings.get("n_ctx", 8192)) * 2
-            system_probe = build_system_prompt(settings, store,
-                                               query=content, knowledge=knowledge)
-            # запас под систему, определения инструментов и ответ модели
-            budget = max(2000, budget_total - len(system_probe) - 6000)
-            total = sum(len(m["content"]) for m in history)
+            # ---------- контекст: бюджет в токенах, а не «на глаз» ----------
+            # Порядок здесь принципиален: знания и определения инструментов
+            # тоже занимают место, поэтому их считаем ДО решения, сколько
+            # истории оставить. Раньше и то, и другое приклеивалось после
+            # подсчёта — расчёт был оптимистичным, и первым обрезалось начало
+            # диалога, причём молча.
+            count = _ctx_counter(llama)
+            system_text = build_system_prompt(settings, store,
+                                              query=content, knowledge=knowledge)
+
+            # знания: подмешиваем релевантные фрагменты к вопросу
+            knowledge_used = 0
+            knowledge_sources = []
+            if settings.get("knowledge_inject", True) and content and knowledge is not None:
+                try:
+                    hits = knowledge.search(content, top_k=3)
+                    if hits:
+                        knowledge_used = len(hits)
+                        knowledge_sources = [{"doc": h["doc"], "score": h["score"]}
+                                             for h in hits]
+                        system_text += "\n\nФрагменты из базы знаний пользователя " \
+                                       "(используй, если уместно):\n" + "\n\n---\n\n".join(
+                                           f"[{h['doc']}]\n{h['text'][:900]}" for h in hits)
+                except Exception:
+                    pass
+
+            tools = None
+            if settings.get("agent_tools", True):
+                tools = list(tools_def.TOOLS_SCHEMA) + mcp.get_tools_schema()
+                if not settings.get("hands_enabled", True):
+                    tools = [t for t in tools
+                             if not t["function"]["name"].startswith("screen_")]
+
+            n_ctx = int(settings.get("n_ctx", 8192))
+            reserve = int(settings.get("n_predict", 2048)) + 512
+            sys_tokens = count(system_text)
+            tools_tokens = count(json.dumps(tools, ensure_ascii=False)) if tools else 0
+            # компакция вместо грубой обрезки (референс deepseek-harness)
+            budget = max(512, n_ctx - sys_tokens - tools_tokens - reserve)
+            total = sum(count(m["content"]) for m in history)
             picked = list(history)
             summary_note = ""
             if total > budget:
@@ -1874,10 +2060,11 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 recent = []
                 acc = 0
                 for m in reversed(history):
-                    if recent and acc + len(m["content"]) > budget // 2:
+                    t = count(m["content"])
+                    if recent and acc + t > budget // 2:
                         break
                     recent.append(m)
-                    acc += len(m["content"])
+                    acc += t
                 recent.reverse()
                 cut = max(0, len(history) - len(recent))
                 old_msgs = history[:cut]
@@ -1902,38 +2089,27 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                                                old_msgs[-1]["created_at"])
                     except Exception:
                         summary_note = ""
-                picked = recent  # свежая часть вместо всей истории
-                picked = [
-                    {**m, "content": ("…начало обрезано…" + chr(10) + m["content"][-budget // 2:])
-                     if len(m["content"]) > budget // 2 else m["content"]}
-                    for m in picked
-                ]
+                # слишком длинное отдельное сообщение оставляем хвостом; длину
+                # хвоста берём из пропорции символов к токенам этого же текста,
+                # а не из универсального делителя
+                limit = max(64, budget // 2)
+                picked = []
+                for m in recent:
+                    t = count(m["content"])
+                    if t > limit:
+                        keep = max(1, int(len(m["content"]) * limit / t))
+                        picked.append({**m, "content": "…начало обрезано…"
+                                       + chr(10) + m["content"][-keep:]})
+                    else:
+                        picked.append(m)
                 if not picked:
                     picked = history[-2:]
-            system_text = system_probe
 
-            # знания: подмешиваем релевантные фрагменты к вопросу
-            knowledge_used = 0
-            knowledge_sources = []
-            if settings.get("knowledge_inject", True) and content and knowledge is not None:
-                try:
-                    hits = knowledge.search(content, top_k=3)
-                    if hits:
-                        knowledge_used = len(hits)
-                        knowledge_sources = [{"doc": h["doc"], "score": h["score"]}
-                                             for h in hits]
-                        system_text += "\n\nФрагменты из базы знаний пользователя " \
-                                       "(используй, если уместно):\n" + "\n\n---\n\n".join(
-                                           f"[{h['doc']}]\n{h['text'][:900]}" for h in hits)
-                except Exception:
-                    pass
-
-            import os as _os
-            if _os.environ.get("RAVEN_DEBUG_CTX"):
-                print(f"[ctx] total={total} budget={budget} hist={len(history)} "
-                      f"picked={len(picked)} sys={len(system_text)} "
-                      f"summary={len(summary_note)} picked_chars="
-                      f"{sum(len(m['content']) for m in picked)}", flush=True)
+            if os.environ.get("RAVEN_DEBUG_CTX"):
+                log.debug(
+                    "[ctx] tokens: total=%s budget=%s hist=%s picked=%s sys=%s "
+                    "tools=%s summary_chars=%s", total, budget, len(history),
+                    len(picked), sys_tokens, tools_tokens, len(summary_note))
             messages = [{"role": "system", "content": system_text}]
             if summary_note:
                 messages.append({
@@ -1943,13 +2119,6 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 })
             messages += [{"role": m["role"], "content": m["content"]} for m in picked
                          if m["role"] in ("user", "assistant")]
-
-            tools = None
-            if settings.get("agent_tools", True):
-                tools = list(tools_def.TOOLS_SCHEMA) + mcp.get_tools_schema()
-                if not settings.get("hands_enabled", True):
-                    tools = [t for t in tools
-                             if not t["function"]["name"].startswith("screen_")]
 
             self._sse_start()
             self._sse({"type": "meta", "conversation_id": cid,
@@ -1992,11 +2161,18 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                         text = res["content"]
                         break
                     if res["tool_calls"]:
+                        # id вызова — ключ к решению о подтверждении, значит он
+                        # не должен быть угадываемым. Раньше это был "call_0",
+                        # и внешний запрос мог подтвердить действие заранее,
+                        # ещё до того, как пользователь увидел карточку.
+                        call_ids = [(tc["id"] or f"call{i}") + "-"
+                                    + secrets.token_urlsafe(10)
+                                    for tc in res["tool_calls"]]
                         messages.append({
                             "role": "assistant",
                             "content": res["content"] or None,
                             "tool_calls": [
-                                {"id": tc["id"] or f"call_{i}",
+                                {"id": call_ids[i],
                                  "type": "function",
                                  "function": {"name": tc["name"],
                                               "arguments": tc["arguments"]}}
@@ -2004,7 +2180,7 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                             ],
                         })
                         for i, tc in enumerate(res["tool_calls"]):
-                            call_id = tc["id"] or f"call_{i}"
+                            call_id = call_ids[i]
                             try:
                                 args = json.loads(tc["arguments"] or "{}")
                             except Exception:
@@ -2140,8 +2316,20 @@ def make_handler(ui_dir: Path, store, llama, state, services):
     return Handler
 
 
+ATTACH_TTL_DAYS = 3
+
+
 def hygiene_clean(data_dir: Path):
-    """Гигиена данных: LRU кэша TTS (100 МБ), скриншоты (последние 50)."""
+    """
+    Гигиена данных: LRU кэша TTS (100 МБ), скриншоты (последние 50) и
+    вложения.
+
+    Вложения чистятся по возрасту особенно охотно: путь к ним живёт только в
+    рабочей копии настроек запроса (_extra_roots в RUNTIME_ONLY_SETTINGS),
+    то есть после перезапуска Raven файл уже недостижим ни для модели, ни для
+    UI — он просто занимает диск.
+    """
+    removed = {"tts": 0, "shots": 0, "attachments": 0}
     try:
         tts_dir = Path(data_dir) / "tts_cache"
         if tts_dir.exists():
@@ -2152,14 +2340,30 @@ def hygiene_clean(data_dir: Path):
                 total += f.stat().st_size
                 if total > 100_000_000:
                     f.unlink(missing_ok=True)
+                    removed["tts"] += 1
         shots = Path(data_dir) / "screenshots"
         if shots.exists():
             sf = sorted(shots.glob("screenshot_*.png"),
                         key=lambda f: f.stat().st_mtime, reverse=True)
             for f in sf[50:]:
                 f.unlink(missing_ok=True)
-    except Exception:
-        pass
+                removed["shots"] += 1
+        att = Path(data_dir) / "attachments"
+        if att.exists():
+            cutoff = time.time() - ATTACH_TTL_DAYS * 86400
+            for f in att.iterdir():
+                try:
+                    if f.is_file() and f.stat().st_mtime < cutoff:
+                        f.unlink(missing_ok=True)
+                        removed["attachments"] += 1
+                except OSError:
+                    continue
+        if any(removed.values()):
+            log.info("гигиена: удалено %s", removed)
+    except Exception as e:
+        # раньше молча проглатывалось всё — каталог мог не чиститься месяцами
+        log.warning("гигиена %s упала: %s", data_dir, e)
+    return removed
 
 
 def serve(ui_dir: Path, store, llama, state, data_dir: Path, base_dir: Path,
@@ -2239,16 +2443,20 @@ def serve(ui_dir: Path, store, llama, state, data_dir: Path, base_dir: Path,
             conv = store_.create_conversation(conv_title)
         store_.add_message(conv["id"], "user", text)
         history = store_.get_messages(conv["id"])
-        budget = int(settings_.get("n_ctx", 8192)) * 2
+        sys_text = build_platform_prompt(settings_, store_, text, knowledge_)
+        # тот же честный бюджет, что и в диалоге: токены, а не «_symbols * 2»,
+        # и системный промпт вычтен до решения, сколько истории оставить
+        count = _ctx_counter(llama_)
+        budget = max(512, int(settings_.get("n_ctx", 8192))
+                     - count(sys_text) - int(settings_.get("n_predict", 2048)))
         picked = []
         total = 0
         for m in reversed(history):
-            total += len(m["content"])
+            total += count(m["content"])
             picked.append(m)
             if total > budget:
                 break
         picked.reverse()
-        sys_text = build_platform_prompt(settings_, store_, text, knowledge_)
         messages = [{"role": "system", "content": sys_text}]
         messages += [{"role": m["role"], "content": m["content"]} for m in picked
                      if m["role"] in ("user", "assistant")]
@@ -2259,7 +2467,7 @@ def serve(ui_dir: Path, store, llama, state, data_dir: Path, base_dir: Path,
                 messages, settings_.get("temperature", 0.5),
                 settings_.get("top_p", 0.95),
                 settings_.get("n_predict", 2048),
-                settings_.get("thinking", False),
+                resolve_thinking(settings_.get("thinking", False), text),
                 lambda d, k: None, threading.Event(), tools=None)
             reply = res["content"]
         except Exception as e:

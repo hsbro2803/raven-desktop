@@ -336,7 +336,19 @@ PERMISSIONS = {
 
 
 # ---------- безопасность путей ----------
+NO_ROOTS_HINT = ("для инструментов не выбрано ни одной папки. Открой "
+                 "Настройки → «Разрешённые папки» и укажи их через ; — "
+                 "без этого я не читаю и не пишу файлы.")
+
+
 def _allowed_roots(settings) -> list:
+    """
+    Разрешённые корни. Пустой agent_roots РАНЬШЕ молча расширялся до всего
+    домашнего каталога (~), а read_file/list_dir/search_files работают без
+    подтверждения — то есть одна удачная prompt-инъекция давала обзор всей
+    папки пользователя. Теперь пусто = правда пусто: доступ открыт только к
+    явным корням, вложениям (_extra_roots) и активному проекту.
+    """
     roots = []
     raw = (settings.get("agent_roots") or "").strip()
     if raw:
@@ -344,8 +356,6 @@ def _allowed_roots(settings) -> list:
             p = part.strip()
             if p and os.path.isdir(p):
                 roots.append(os.path.realpath(p))
-    if not roots:
-        roots.append(os.path.realpath(os.path.expanduser("~")))
     # вложения и активный проект всегда доступны инструментам
     for extra in settings.get("_extra_roots") or []:
         p = str(extra)
@@ -357,12 +367,15 @@ def _allowed_roots(settings) -> list:
 
 
 def check_path(settings, path: str) -> Path:
+    roots = _allowed_roots(settings)
+    if not roots:
+        raise PermissionError(NO_ROOTS_HINT)
     p = Path(path).expanduser()
     if not p.is_absolute():
-        p = Path(_allowed_roots(settings)[0]) / p
+        p = Path(roots[0]) / p
     rp = os.path.realpath(str(p))
     ok = False
-    for root in _allowed_roots(settings):
+    for root in roots:
         try:
             if os.path.commonpath([rp, root]) == root:
                 ok = True
@@ -371,7 +384,7 @@ def check_path(settings, path: str) -> Path:
             continue
     if not ok:
         raise PermissionError(
-            f"Путь {rp} вне разрешённых папок: {', '.join(_allowed_roots(settings))}"
+            f"Путь {rp} вне разрешённых папок: {', '.join(roots)}"
         )
     return Path(rp)
 

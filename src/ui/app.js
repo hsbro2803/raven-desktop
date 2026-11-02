@@ -1140,7 +1140,12 @@ $("btnSaveSettings").onclick = async () => {
       n_predict: +$("stNPredict").value,
       n_ctx: +$("stCtx").value,
       gpu_mode: $("stGpu").value,
-      thinking: $("stThinking").checked,
+      // у <select> нет свойства .checked — брали .checked, получали undefined,
+      // JSON.stringify выбрасывал ключ и настройка никогда не сохранялась
+      thinking: (() => {
+        const t = $("stThinking").value;
+        return t === "auto" ? "auto" : t === "on";
+      })(),
       auto_tts: $("stAutoTts").checked,
       tts_voice: $("stVoice").value,
       tts_engine: $("stTtsEngine").value,

@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -149,7 +150,8 @@ class STT:
         )
         self._device = "cpu"
         if errors:
-            print("[stt]", *errors, "-> CPU", flush=True)
+            logging.getLogger("raven.speech").warning(
+                "STT на GPU не поднялся (%s) — ухожу на CPU", "; ".join(errors))
 
     # ---------- воркер ----------
     def _ensure_worker(self):
