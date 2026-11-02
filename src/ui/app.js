@@ -1091,6 +1091,9 @@ async function openSettings() {
   $("stHands").checked = cfg.hands_enabled !== false;
   $("stRoots").value = cfg.agent_roots || "";
   $("stBriefingCity").value = cfg.briefing_city || "";
+  $("stProjectDir").value = cfg.project_dir || "";
+  $("stSttEngine").value = cfg.stt_engine || "auto";
+  $("stWakeAlways").checked = !!state.wakeAlways;
   $("stAutoMem").checked = cfg.auto_memory !== false;
   $("stKnowInject").checked = cfg.knowledge_inject !== false;
   $("stRouter").value = cfg.router_mode || "local";
@@ -1188,6 +1191,7 @@ $("btnSaveSettings").onclick = async () => {
       hands_enabled: $("stHands").checked,
       agent_roots: $("stRoots").value.trim(),
       briefing_city: $("stBriefingCity").value.trim(),
+      stt_engine: $("stSttEngine").value,
       auto_memory: $("stAutoMem").checked,
       knowledge_inject: $("stKnowInject").checked,
       router_mode: $("stRouter").value,
@@ -1308,6 +1312,33 @@ $("btnPluginsRescan").onclick = async () => {
   renderPlugins();
 };
 
+const _syncWakeFromSettings = () => {
+  const want = $("stWakeAlways").checked;
+  if (want !== !!state.wakeAlways) toggleWakeAlways();
+};
+$("btnSaveSettings").addEventListener("click", _syncWakeFromSettings);
+$("stProjectClear").onclick = async () => {
+  try {
+    await api("/api/project", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: "" }),
+    });
+    $("stProjectDir").value = "";
+    $("composerMeta").textContent = "Проект очищен";
+  } catch (e) { $("composerMeta").textContent = "Проект: " + e.message; }
+};
+async function setWakeTray(on) {
+  try {
+    await api("/api/wake_state", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ on }),
+    });
+  } catch (e) {}
+}
+window.__onWakeToggle = (on) => setWakeTray(on);
+
 $("btnRestartBrain").onclick = async () => {
   $("settingsOverlay").classList.add("hidden");
   state.overlayDone = false;
@@ -1320,6 +1351,9 @@ if (state.wakeAlways) {
   setTimeout(() => {
     $("btnWake").classList.add("on");
     wakeAlwaysRun();
+    fetch("/api/wake_state", { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ on: true }) }).catch(() => {});
   }, 3000);
 }
 $("btnWake").onclick = toggleWakeAlways;
@@ -1444,6 +1478,20 @@ $("btnGraphClose").onclick = () => {
 $("btnMemoryConsolidate").onclick = async () => {
   $("btnMemoryConsolidate").textContent = "🧹 …";
   try {
+    const prev = await api("/api/memory_consolidate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ preview: true }),
+    });
+    const pairs = prev.pairs || [];
+    if (!pairs.length) {
+      showToast("Почти-дублей не найдено", "🧹");
+      return;
+    }
+    const list = pairs.slice(0, 6).map(
+      (p) => `• «${p.keep.slice(0, 40)}» ← «${p.drop.slice(0, 40)}»`).join("\n");
+    if (!confirm(`Найдено почти-дублей: ${pairs.length}. Слить, оставив "
+      + "самые полные формулировки?\n\n` + list)) return;
     const res = await api("/api/memory_consolidate", { method: "POST" });
     showToast("Слито почти-дублей: " + (res.merged || 0), "🧹");
     loadMemories();
@@ -1523,6 +1571,68 @@ function initMemoryGraph(g) {
   $("graphStats").textContent =
     `узлов ${nodes.length} · связей ${links.length}`;
 
+  // клик по узлу → карточка воспоминания
+  const ray = new THREE.Raycaster();
+  const mouse = new THREE.Vector2();
+  let picked = null;
+  function showNodeCard(n) {
+    picked = n;
+    const card = $("graphNodeCard");
+    card.classList.remove("hidden");
+    card.innerHTML =
+      `<div class="nc-kind">${n.kind} · ${new Date(n.ts * 1000)
+        .toLocaleString("ru-RU")}</div>` +
+      `<div class="nc-text">${n.label}</div>` +
+      `<div class="nc-btns">` +
+      `<button id="ncCopy">Копировать</button>` +
+      `<button id="ncOpen">В панели памяти</button>` +
+      `<button id="ncDel" class="danger">Удалить</button></div>`;
+    $("ncCopy").onclick = () => navigator.clipboard.writeText(n.label);
+    $("ncOpen").onclick = () => {
+      $("btnMemory").click();
+    };
+    $("ncDel").onclick = async () => {
+      if (!confirm("Удалить это воспоминание?")) return;
+      try {
+        await api("/api/memories/" + n.id, { method: "DELETE" });
+        card.classList.add("hidden");
+        scene.remove(n.mesh);
+        scene.remove(n.sprite);
+        n.mesh.visible = false;
+        n.sprite.visible = false;
+        showToast("Воспоминание удалено", "🕸");
+        loadMemories();
+      } catch (e) { showToast("Не удалось удалить: " + e.message, "⚠"); }
+    };
+  }
+  canvas.addEventListener("click", (e) => {
+    if (!graphState) return;
+    const rect = canvas.getBoundingClientRect();
+    mouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    mouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    ray.setFromCamera(mouse, camera);
+    const hit = ray.intersectObjects(
+      nodes.filter((n) => n.mesh.visible).map((n) => n.mesh));
+    if (hit.length) showNodeCard(hit[0].object.userData.node);
+    else $("graphNodeCard").classList.add("hidden");
+  });
+
+  // фильтр по типам: чекбоксы скрывают узлы и их подписи
+  function applyKindFilter() {
+    const off = new Set(
+      [...document.querySelectorAll("#graphOverlay .graph-filter input")]
+        .filter((c) => !c.checked).map((c) => c.dataset.kind));
+    for (const n of nodes) {
+      const vis = !off.has(n.kind);
+      if (n.mesh) n.mesh.visible = vis;
+      if (n.sprite) n.sprite.visible = vis;
+      n.hidden = !vis;
+    }
+  }
+  document.querySelectorAll("#graphOverlay .graph-filter input")
+    .forEach((c) => { c.addEventListener("change", applyKindFilter); });
+  applyKindFilter();
+
   graphState = { scene, camera, renderer, nodes, links, running: true,
                  controls, linePos, lineGeo, sprites: labelSprites };
 
@@ -1560,12 +1670,15 @@ function initMemoryGraph(g) {
       n.sprite.position.copy(n.pos).add(new THREE.Vector3(0, 16, 0));
     }
     const arr = graphState.linePos;
-    links.forEach((l, i) => {
+    const visLinks = links.filter((l) => l.s.mesh && l.t.mesh &&
+      l.s.mesh.visible !== false && l.t.mesh.visible !== false);
+    visLinks.forEach((l, i) => {
       arr[i * 6] = l.s.pos.x; arr[i * 6 + 1] = l.s.pos.y;
       arr[i * 6 + 2] = l.s.pos.z;
       arr[i * 6 + 3] = l.t.pos.x; arr[i * 6 + 4] = l.t.pos.y;
       arr[i * 6 + 5] = l.t.pos.z;
     });
+    graphState.lineGeo.setDrawRange(0, visLinks.length * 2);
     graphState.lineGeo.attributes.position.needsUpdate = true;
     controls.update();
     renderer.render(scene, camera);

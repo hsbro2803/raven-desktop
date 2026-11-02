@@ -445,7 +445,8 @@ def build_system_prompt(settings, store, query="", knowledge=None):
             "У тебя есть инструменты (файлы, команды, калькулятор, поиск по знаниям). "
             "Пользуйся ими, когда нужно узнать что-то с компьютера пользователя, точно "
             "посчитать или выполнить действие. ЛЮБУЮ арифметику с числами делай ТОЛЬКО "
-            "инструментом calculate, никогда не считай в уме. Опасные действия "
+            "инструментом calculate, никогда не считай в уме — даже «2+2»: "
+            "спросили посчитать, сразу вызывай calculate с выражением. Опасные действия "
             "пользователь подтвердит сам.\n"
             "ВАЖНО о границах: если просят ПОКАЗАТЬ что-то в чате — сочинить мелодию, "
             "нарисовать 3D-сцену, сделать пример кода/файла для просмотра — используй "
@@ -593,21 +594,18 @@ def memory_graph_data(store, limit=80):
     return {"nodes": nodes, "links": links[:150]}
 
 
-def memory_consolidate(store, threshold=0.62):
-    """Слияние почти-дублей памяти: оставляем самую длинную формулировку."""
+def memory_consolidate(store, threshold=0.62, preview=False):
+    """Слияние почти-дублей памяти: остаётся самая полная формулировка.
+    preview=True — вернуть пары, ничего не удаляя."""
     mems = store.list_memories(limit=400)
     bags = []
     for m in mems:
         words = {w for w in re.findall(r"[а-яёa-z]{4,}", m["content"].lower())}
         bags.append((m, words))
-    removed = 0
-    removed_ids = []
+
+    pairs = []
     for i in range(len(bags)):
-        if bags[i][0]["id"] in removed_ids:
-            continue
         for j in range(i + 1, len(bags)):
-            if bags[j][0]["id"] in removed_ids:
-                continue
             wi, wj = bags[i][1], bags[j][1]
             if not wi or not wj:
                 continue
@@ -617,10 +615,24 @@ def memory_consolidate(store, threshold=0.62):
                 keep, drop = ((bags[i], bags[j])
                               if len(bags[i][0]["content"]) >=
                               len(bags[j][0]["content"]) else (bags[j], bags[i]))
-                store.delete_memory(drop[0]["id"])
-                removed_ids.append(drop[0]["id"])
-                removed += 1
-    return removed
+                pairs.append({"keep": keep[0]["content"],
+                              "keep_id": keep[0]["id"],
+                              "drop": drop[0]["content"],
+                              "drop_id": drop[0]["id"]})
+
+    if preview:
+        return {"pairs": [{"keep": p["keep"], "drop": p["drop"]}
+                          for p in pairs], "merged": 0}
+
+    # удаляем drop-версии, кроме тех, что кто-то оставил как keep
+    keeps = {p["keep_id"] for p in pairs}
+    removed = 0
+    for p in pairs:
+        if p["drop_id"] in keeps:
+            continue
+        store.delete_memory(p["drop_id"])
+        removed += 1
+    return {"merged": removed, "pairs": len(pairs)}
 
 
 def bump_stat(store, key, n=1):
@@ -1649,9 +1661,22 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     return self._json({"memory": store.add_memory(text)})
                 if path == "/api/settings":
                     return self.route_save_settings()
+                if path == "/api/wake_state":
+                    body = self._body()
+                    on = bool(body.get("on"))
+                    state["wake_listening"] = on
+                    cb = state.get("wake_tray_cb")
+                    if cb:
+                        try:
+                            cb(on)
+                        except Exception:
+                            pass
+                    return self._json({"ok": True})
                 if path == "/api/memory_consolidate":
-                    removed = memory_consolidate(store)
-                    return self._json({"merged": removed})
+                    body = self._body()
+                    res = memory_consolidate(
+                        store, preview=bool(body.get("preview")))
+                    return self._json(res)
                 if path == "/api/restart-brain":
                     tasks.spawn("перезапуск мозга", llama.restart_async,
                                 store.load_settings())

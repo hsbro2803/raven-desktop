@@ -252,6 +252,13 @@
       <label>Скорость речи: <span id="stRateVal">0</span>
         <input type="range" id="stRate" min="-5" max="5" step="1">
       </label>
+      <label>Распознавание речи (микрофон)
+        <select id="stSttEngine">
+          <option value="auto">Авто (Whisper CUDA)</option>
+          <option value="whisper">Whisper — универсальный</option>
+          <option value="gigaam">GigaAM — русский, в 7 раз быстрее</option>
+        </select>
+      </label>
     </div>
     <label class="check-row">
       <input type="checkbox" id="stAutoTts">
@@ -297,6 +304,12 @@
     <label>Город для утреннего брифинга (пусто — без погоды)
       <input type="text" id="stBriefingCity" placeholder="Москва">
     </label>
+    <label>Активный проект (папка, файлы которой I.R. может читать)
+      <input type="text" id="stProjectDir" placeholder="L:\проекты\MyProject">
+    </label>
+    <div class="grid2">
+      <button id="stProjectClear">Очистить проект</button>
+    </div>
     <div class="grid2">
       <label class="check-row">
         <input type="checkbox" id="stAutoMem">
@@ -392,6 +405,10 @@
     <label class="check-row">
       <input type="checkbox" id="stTestVoice">
       <span>Прослушать пример голоса после сохранения</span>
+    </label>
+    <label class="check-row">
+      <input type="checkbox" id="stWakeAlways">
+      <span>🌙 Спящий режим: слушать «Рэйвен» из трея (включить сейчас — кнопка 🌙 в шапке)</span>
     </label>
     <label class="check-row">
       <input type="checkbox" id="stAutostart">

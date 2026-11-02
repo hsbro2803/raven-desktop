@@ -314,6 +314,33 @@ def main():
             ),
         )
         tray_icon.run_detached()
+
+        # индикатор wake-режима: оранжевая точка на иконке, пока микрофон
+        # слушает «Рэйвен» из трея
+        def _make_wake_icon():
+            try:
+                img2 = icon_img.copy()
+                from PIL import ImageDraw
+                d = ImageDraw.Draw(img2)
+                w, h = img2.size
+                r = max(3, w // 6)
+                d.ellipse([w - r * 2 - 2, 2, w - 2, r * 2 + 2],
+                          fill=(255, 107, 44))
+                return img2
+            except Exception:
+                return icon_img
+
+        wake_icon = _make_wake_icon()
+
+        def _set_wake_tray(on):
+            try:
+                tray_icon.icon = wake_icon if on else icon_img
+                tray_icon.tooltip = ("Raven — слушаю «Рэйвен» 🎤"
+                                     if on else "Raven — личный ИИ-ассистент")
+            except Exception as e:
+                log.warning("трей wake: %s", e)
+
+        state["wake_tray_cb"] = _set_wake_tray
         log.info("трей активен")
     except Exception as e:
         log.warning("трей недоступен: %s", e)

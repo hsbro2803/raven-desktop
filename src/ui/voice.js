@@ -202,4 +202,7 @@ function toggleWakeAlways() {
     : "Спящий режим выключен";
   if (state.wakeAlways) wakeAlwaysRun();
   else if (state.wakeStopFn) state.wakeStopFn();
+  if (window.__onWakeToggle) {
+    try { window.__onWakeToggle(state.wakeAlways); } catch (e) {}
+  }
 }
