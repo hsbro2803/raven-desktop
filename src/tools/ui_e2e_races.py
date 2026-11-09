@@ -269,7 +269,7 @@ def main():
                 ".classList.contains('hidden')"))
 
             # сервер «задумался» на смену проекта; дерево ещё не перерисовано
-            env.slow.arm("/api/project", 0.8)
+            env.slow.arm("/api/project", 2.0)
             row(ids["G"]).click()
             settle("state.currentId === '%s' && "
                    "state.settings.project_dir === ''" % ids["G"])
@@ -291,14 +291,14 @@ def main():
                 "!!document.querySelector('.ws-item.active')"))
 
             # --- 2. перекрытие лент: быстрый клик А→Б ----------------------
-            env.slow.arm("/api/conversations/%s/messages" % ids["A"], 1.0)
+            env.slow.arm("/api/conversations/%s/messages" % ids["A"], 3.0)
             row(ids["A"]).click()
             page.wait_for_timeout(300)
             # полёт доказан: ответ А ещё не отрисован
             check("лента А ещё в полёте перед кликом Б", not page.evaluate(
                 "document.body.innerText.includes('маркер-ответ-А')"))
             row(ids["B"]).click()           # Б отвечает мгновенно
-            page.wait_for_timeout(1500)     # просроченная лента А доехала
+            page.wait_for_timeout(3500)     # просроченная лента А доехала
             check("быстрая смена чатов: лента Б победила", page.evaluate(
                 "(ids) => state.currentId === ids.B && "
                 "document.body.innerText.includes('маркер-ответ-Б') && "
@@ -309,14 +309,14 @@ def main():
             row(ids["G"]).click()
             settle("state.currentId === '%s' && "
                    "state.settings.project_dir === ''" % ids["G"])
-            env.slow.arm("/api/project", 1.2)
+            env.slow.arm("/api/project", 2.5)
             row(ids["P"]).click()           # POST улетел и «задумался»
             page.wait_for_timeout(300)
             check("проект ещё в полёте перед обратным кликом", page.evaluate(
                 "state.settings.project_dir === '' && "
                 "document.querySelectorAll('.ws-item.active').length === 0"))
             row(ids["G"]).click()           # cur ещё старый: POST не уходит
-            page.wait_for_timeout(1600)     # просроченный ответ доехал
+            page.wait_for_timeout(3200)     # просроченный ответ доехал
             check("просроченный /api/project не выставляет чужой проект",
                   page.evaluate(
                       "(ids) => state.currentId === ids.G && "
