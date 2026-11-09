@@ -21,6 +21,7 @@ import plugins_mgr
 import speech as speech_mod
 import tasks
 import tools_def
+import vram as vram_mod
 import webdav as webdav_mod
 import cloud as cloud_mod
 from raven_protocol import parse_raven_reply
@@ -1929,6 +1930,11 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 vision_info = vision.status()
             except Exception:
                 vision_info = {"available": False, "state": "off"}
+            try:
+                vram_info = vram_mod.snapshot()
+            except Exception:
+                vram_info = {"available": False,
+                             "error": "сбой опроса VRAM"}
             import shutil as _sh
             try:
                 disk_free = round(_sh.disk_usage(str(artifacts_root.anchor)).free / 1e9, 1)
@@ -1969,6 +1975,7 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 "version": state["version"],
                 "backend_ok": True,
                 "vision": vision_info,
+                "vram": vram_info,
                 "disk_free_gb": disk_free,
                 "tg_status": tg_service.status(),
                 "mcp_tools": len(mcp.tool_map),

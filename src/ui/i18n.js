@@ -16,7 +16,7 @@ const I18N = {
     "tt.private": "Private mode — the chat is not saved",
     "tt.memory": "Long-term memory",
     "tt.settings": "Settings",
-    "hd.brain": "Brain", "hd.disk": "Disk", "hd.ram": "RAM", "hd.base": "Knowledge",
+    "hd.brain": "Brain", "hd.disk": "Disk", "hd.ram": "RAM", "hd.vram": "VRAM", "hd.base": "Knowledge",
     "tt.knowledge": "Knowledge base",
     "tt.nest": "Artifact nest",
     "tt.todo": "Tasks & reminders",

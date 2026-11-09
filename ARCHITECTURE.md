@@ -22,7 +22,7 @@
 │  prompts.py     системные промпты, персоны, бюджет контекста        │
 │  raven_utils.py сеть, память, рутины, гигиена, аудит, брифинг       │
 │                                                                     │
-│  llama_mgr.py (llama-server) · knowledge.py (RAG) · scheduler.py    │
+│  vram.py (VRAM-наблюдаемость) · llama_mgr.py (llama-server) · knowledge.py (RAG) · scheduler.py    │
 │  speech.py (STT/TTS) · ocr.py · vision.py · secretbox.py (DPAPI)    │
 │  folderpick.py (нативный выбор папки, IFileDialog)                  │
 │  db.py (SQLite+WAL+FTS5) · mcp_client.py · plugins_mgr.py           │

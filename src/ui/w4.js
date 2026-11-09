@@ -30,6 +30,21 @@ function updateHealthDots() {
       "Диск: " + (s.disk_free_gb < 0 ? "н/д" : s.disk_free_gb + " ГБ свободно"));
   set("hdRam", s.ram_load < 0 || s.ram_load < 92,
       "ОЗУ загружено: " + (s.ram_load < 0 ? "н/д" : s.ram_load + "%"));
+  // VRAM: устройство-уровень виден и vulkan-мозгу; per-process — только CUDA
+  const v = s.vram;
+  if (v && v.available) {
+    const gb = (mb) => (mb / 1024).toFixed(1);
+    const who = (v.apps || []).map(
+      (a) => a.label + " " + gb(a.mb) + " ГБ").join(", ");
+    set("hdVram", v.free_mb >= 1024,
+        "VRAM: занято " + gb(v.used_mb) + " из " + gb(v.total_mb)
+        + " ГБ, свободно " + gb(v.free_mb)
+        + (who ? " · " + who : "")
+        + (v.note ? " · " + v.note : ""));
+  } else {
+    set("hdVram", true,
+        "VRAM: н/д (" + (v && v.error ? v.error : "нет данных") + ")");
+  }
   set("hdBase", true, "Знания и память: работают");
 }
 
