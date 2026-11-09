@@ -192,7 +192,7 @@ def main():
 
     def check(name, cond):
         ok.append((name, bool(cond)))
-        print(("OK  " if cond else "FAIL") + " " + name)
+        print(("OK  " if cond else "FAIL") + " " + name, flush=True)
 
     try:
         with sync_playwright() as pw:
@@ -208,6 +208,24 @@ def main():
 
             row = lambda cid: page.locator(f'.conv[data-cid="{cid}"]').first
             settle = lambda expr: page.wait_for_function(expr, timeout=6000)
+
+            # диагностика холодного старта на раннере: если строки чатов
+            # не отрисовались — показать ПОЧЕМУ, а не молча таймаутить
+            try:
+                page.wait_for_function(
+                    "state.conversations.length >= 4", timeout=15000)
+            except Exception:
+                dump = page.evaluate("""() => ({
+                    convs: state.conversations.length,
+                    rows: document.querySelectorAll('#convList .conv').length,
+                    welcome: document.getElementById('welcome').style.display,
+                    errors, url: location.href,
+                    body: document.body.innerText.slice(0, 400),
+                })""")
+                print("ДИАГНОСТИКА: чаты не отрисовались:\n"
+                      + json.dumps(dump, ensure_ascii=False, indent=1),
+                      flush=True)
+                raise
 
             # --- 1. регресс 1.36.1: подсветка проекта при выборе чата ------
             row(ids["P"]).click()
