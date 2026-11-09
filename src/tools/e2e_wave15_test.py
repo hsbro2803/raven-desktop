@@ -2,7 +2,6 @@
 """E2E волны 15 «картинки»: generate_image (SD-Turbo локально)."""
 import json
 import os
-import time
 import urllib.request
 
 BASE = "http://127.0.0.1:8767"

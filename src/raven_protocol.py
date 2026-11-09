@@ -6,6 +6,7 @@ fenced-блоки file:/scene3d/melody. Бэкенд разбирает отве
 артефакты в data/artifacts/<cid>/ и возвращает чистый текст с маркерами
 ⟦art:name⟧, которые UI превращает в интерактивные карточки.
 """
+import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -49,8 +50,14 @@ class ParsedReply:
     artifacts: list
 
 
-_FENCE_RE = re.compile(r"```(file:|scene3d|melody|svg:|html:|mermaid|chart)[ \t]*"
+_FENCE_RE = re.compile(r"```(file:|scene3d|melody|svg:|html:|mermaid|chart|beats|"
+                       r"css:|js:|javascript:|py:|python:|json:|txt:)[ \t]*"
                        r"([^\n`]*)\n([\s\S]*?)```")
+# язык-алиас → это файл-артефакт (модели часто пишут ```css:style.css
+# вместо ```file:style.css — не терять такой артефакт)
+_FILE_ALIAS_LANGS = {"css": "css", "js": "javascript", "javascript": "javascript",
+                     "py": "python", "python": "python", "json": "json",
+                     "txt": "text", "html": "html"}
 _MEM_RE = re.compile(r"<<mem:\s*(fact|preference|project)\s*\|\s*([^>]+?)>>")
 
 
@@ -74,6 +81,20 @@ def parse_raven_reply(raw: str) -> ParsedReply:
     used_names = set()
     for i, f in enumerate(blocks):
         sig, tail, body = f.group(1), f.group(2).strip(), f.group(3).rstrip()
+        # языковые алиасы (css:/js:/py:…) — это файл-артефакт: модели часто
+        # пишут ```css:style.css вместо ```file:style.css — не терять такие
+        lang = sig.rstrip(":").lower()
+        if lang in _FILE_ALIAS_LANGS and sig != "file:":
+            sig = "file:"
+            if not tail:
+                tail = {"css": "style.css", "js": "script.js",
+                        "javascript": "script.js", "py": "main.py",
+                        "python": "main.py", "json": "data.json",
+                        "txt": "note.txt", "html": "index.html"}[lang]
+            elif not re.search(r"\.[A-Za-z0-9]{1,8}$", tail):
+                tail += {"css": ".css", "js": ".js", "javascript": ".js",
+                         "py": ".py", "python": ".py", "json": ".json",
+                         "txt": ".txt", "html": ".html"}[lang]
         if sig == "file:":
             kind = "file"
             name = tail or "file.txt"
@@ -85,6 +106,9 @@ def parse_raven_reply(raw: str) -> ParsedReply:
             name = tail or "scene.js"
             if not re.search(r"\.[A-Za-z0-9]{1,8}$", name):
                 name += ".js"
+        elif sig == "beats":
+            kind = "beats"
+            name = tail or "beat.json"
         elif sig == "svg:":
             kind = "svg"
             name = tail or "figure.svg"
@@ -129,21 +153,97 @@ def parse_raven_reply(raw: str) -> ParsedReply:
     text = _FENCE_RE.sub(_sub, text)
 
     # 5) косметика
+    # модель иногда вместо сырого блока пишет выдуманный тег [art:имя] —
+    # интерфейс его не понимает, в тексте он только шум: вычищаем
+    text = re.sub(r"\[art:[^\]\n]{1,64}\]", " ", text)
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     return ParsedReply(text=text, mood=mood, memories=memories, artifacts=artifacts)
 
 
+OFFICE_EXTS = (".xlsx", ".docx", ".pptx", ".pdf")
+
+
+def _try_beats(name: str, content: str, out_dir: Path):
+    """Артефакт beats: → настоящий WAV (numpy-синтез, mini-DAW).
+
+    Не получилось (битый JSON/нет дорожек) → None, содержимое уйдёт .txt.
+    """
+    try:
+        data = json.loads(content)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or not data.get("tracks"):
+        return None
+    import beats
+    try:
+        base = re.sub(r'[\\/:*?"<>|]+', " ",
+                      Path(name).stem or "beat").strip()[:60] or "beat"
+        wav = out_dir / (base + ".wav")
+        n = 2
+        while wav.exists():
+            wav = out_dir / (wav.stem + f" ({n}).wav")
+            n += 1
+        info = beats.write_wav(wav, data)
+        return wav, info
+    except Exception:
+        return None
+
+
+def _try_office(name: str, content: str, out_dir: Path):
+    """Блок file: с офисным расширением → настоящий документ через docmaker.
+
+    Модель привыкла к протоколу file: (датасет v15) — сырой JSON в .xlsx
+    это битый файл. Конвертация превращает привычку в настоящий Excel/
+    Word/PPT/PDF. Не получилось (не JSON/не те ключи) → None.
+    """
+    try:
+        data = json.loads(content)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    kind = Path(name).suffix.lower().lstrip(".")
+    if kind not in ("xlsx", "docx", "pptx", "pdf"):
+        return None
+    import docmaker
+    try:
+        path, _ = docmaker.create(kind, out_dir, name,
+                                  str(data.get("title") or ""), data)
+        return path
+    except Exception:
+        return None
+
+
 def save_artifacts(artifacts, out_dir: Path):
-    """Сохраняет артефакты, возвращает список с url. Валидные имена уже гарантированы."""
+    """Сохраняет артефакты, возвращает список с url. Валидные имена уже гарантированы.
+
+    Офисные расширения конвертируются в настоящие документы (docmaker);
+    нераспознанное содержимое не пишется битым .xlsx — честный .txt.
+    """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     result = []
     for a in artifacts:
         path = out_dir / a.name
-        path.write_text(a.content, "utf-8")
+        office = path.suffix.lower() in OFFICE_EXTS
+        made = None
+        if a.kind == "beats":
+            made = _try_beats(a.name, a.content, out_dir)
+        elif office:
+            made = _try_office(a.name, a.content, out_dir)
+        kind = a.kind
+        if made is not None:
+            path = made[0] if isinstance(made, tuple) else made
+            if a.kind == "beats":
+                kind = "audio"
+        else:
+            if office or a.kind == "beats":
+                # битый офисный файл/бит недопустим — честный текстовый дамп
+                path = out_dir / (a.name + ".txt")
+            path.write_text(a.content, "utf-8")
         result.append({
-            "name": a.name, "kind": a.kind, "language": a.language,
-            "size": len(a.content.encode("utf-8")),
+            "name": path.name, "kind": kind, "language": a.language,
+            "size": path.stat().st_size,
             "url": "",  # заполняет бэкенд с известным cid
         })
     return result

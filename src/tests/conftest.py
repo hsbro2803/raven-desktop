@@ -80,7 +80,10 @@ class FakeLlama:
     def chat_stream(self, messages, temperature, top_p, n_predict, thinking,
                     on_token, cancel_event, tools=None):
         self._hold()
+        self.last_thinking = thinking  # thinking-чип: override на сообщение
         res = self._next(messages, tools)
+        if res.get("reasoning") and on_token:
+            on_token(res["reasoning"], "reasoning")
         text = res.get("content") or ""
         if text and on_token:
             on_token(text, "")
@@ -100,6 +103,8 @@ class FakeKnowledge:
 
     def __init__(self):
         self.docs = []
+        self.names = set()
+        self.added = []  # (name, text) — для проверки OCR-проводки
 
     def search(self, query, limit=6, top_k=6):
         return []
@@ -108,11 +113,28 @@ class FakeKnowledge:
         # настоящая Knowledge возвращает словарь {"docs": …, "chunks": …}
         return {"docs": len(self.docs), "chunks": 0}
 
-    def list_documents(self):
-        return []
+    def add_document(self, name, text):
+        self.added.append((name, text))
+        self.names.add(name)
+        if not hasattr(self, "_id_seq"):
+            self._id_seq = 0
+            self._id_map = {}
+        self._id_seq += 1
+        self._id_map[name] = self._id_seq
+        return {"id": self._id_seq, "name": name, "chunks": 1}
 
-    def add_document(self, *a, **k):
-        return {"ok": True}
+    def find_document(self, name):
+        # docs — список для doc_count; имена дублируем отдельно
+        return 1 if name in self.names else None
+
+    def doc_text(self, doc_id):
+        return next((t for n, t in self.added
+                     if self._id_map.get(n) == doc_id), "")
+
+    def list_documents(self):
+        return [{"id": self._id_map.get(n, i + 1), "name": n, "size": len(t),
+                 "chunks": 1, "added_at": 0}
+                for i, (n, t) in enumerate(self.added)]
 
     def delete_document(self, doc_id):
         return {"ok": True}
@@ -169,6 +191,19 @@ class FakeSTT:
         return {"text": "", "error": "заглушка"}
 
 
+class FakeOCR:
+    """ocr.WindowsOCR: тест решает, что «распознал» скан."""
+
+    def __init__(self):
+        self.result = None
+
+    def pdf_text(self, *a, **k):
+        return self.result
+
+    def pdf_text_from_bytes(self, *a, **k):
+        return self.result
+
+
 @pytest.fixture()
 def store(tmp_path):
     return db.Store(tmp_path / "data")
@@ -196,6 +231,7 @@ def services(tmp_path):
         "sd": None,
         "attachments": tmp_path / "data" / "attachments",
         "asr": None,
+        "ocr": FakeOCR(),
         "tg": FakeTG(),
         "mcp": FakeMCP(),
         "tg_reply": lambda s, l, k, cid, text: "",

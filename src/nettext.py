@@ -86,3 +86,83 @@ def youtube_meta(url: str) -> dict:
 
 def limit_chars():
     return MAX_CHARS
+
+
+def extract_docx(raw: bytes) -> str:
+    """
+    Текст из .docx без зависимостей: это ZIP с word/document.xml, абзацы —
+    <w:p>, текст — <w:t>. Скан-копий не видно (это не OCR), но типовые
+    документы, отчёты и инструкции читаются.
+    """
+    import io
+    import zipfile
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            xml = z.read("word/document.xml").decode("utf-8", "ignore")
+    except Exception:
+        return ""
+    # разрывы строк и концы абзацев → переводы строк, остальная разметка — в никуда
+    xml = re.sub(r"<w:br\b[^>]*/>", "\n", xml)
+    xml = re.sub(r"</w:p>", "\n", xml)
+    text = re.sub(r"<[^>]+>", "", xml)
+    text = html.unescape(text)
+    return _NL_RE.sub("\n\n", _WS_RE.sub(" ", text)).strip()
+
+
+def search_web(query: str, max_results: int = 6) -> dict:
+    """Поиск в интернете через DuckDuckGo Lite (без ключей и библиотек).
+
+    Возвращает {"results": [{title, url, snippet}...]} или {"error": ...}.
+    """
+    from urllib.parse import quote, unquote, parse_qs, urlparse
+    q = " ".join(str(query or "").split())[:200]
+    if not q:
+        return {"error": "пустой запрос"}
+    url = "https://lite.duckduckgo.com/lite/?q=" + quote(q)
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            page = r.read(300_000).decode("utf-8", "replace")
+    except Exception as e:
+        return {"error": f"поиск недоступен: {e}"}
+    results = []
+    # строки результатов: <a rel="nofollow" href="...uddg=<url>%2F..."
+    # class='result-link'>титул</a> — кавычки бывают и одинарные, href
+    # в разметке стоит ДО class
+    for m in re.finditer(
+            r"<a\s[^>]*?href=['\"]([^'\"]+)['\"][^>]*?"
+            r"class=['\"]result-link['\"][^>]*>(.*?)</a>", page, re.S):
+        href = m.group(1)
+        title = html.unescape(re.sub(r"<[^>]+>", "", m.group(2))).strip()
+        # duckduckgo оборачивает адрес в редирект /l/?uddg=<urlencoded>
+        real = href
+        if "uddg=" in href:
+            try:
+                qs = parse_qs(urlparse(href).query)
+                real = unquote(qs.get("uddg", [href])[0])
+            except Exception:
+                pass
+        if not real.startswith("http"):
+            real = "https://" + real.lstrip("/")
+        if title and real not in [r["url"] for r in results]:
+            results.append({"title": title[:120], "url": real, "snippet": ""})
+        if len(results) >= max_results:
+            break
+    # сниппеты идут следом за ссылками тем же порядком
+    snips = [html.unescape(re.sub(r"<[^>]+>", "", s)).strip()
+             for s in re.findall(
+                 r"class=['\"]result-snippet['\"][^>]*>(.*?)</td>", page, re.S)]
+    for r_, s_ in zip(results, snips):
+        r_["snippet"] = s_[:200]
+    if not results:
+        return {"error": "ничего не найдено или разметка изменилась"}
+    return {"results": results}
+
+
+def read_page(url: str, limit: int = 8000) -> dict:
+    """Текст страницы по адресу (обёртка fetch_url_text с обрезкой)."""
+    d = fetch_url_text(url, limit=limit)
+    if "error" in d:
+        return d
+    d["text"] = d.get("text", "")[:limit]
+    return d

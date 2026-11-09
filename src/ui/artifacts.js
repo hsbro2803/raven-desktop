@@ -3,104 +3,115 @@
    ArtifactCard/ArtifactPanel. THREE r128 — глобально, OrbitControls — vendor. */
 "use strict";
 
+/* ---------- «Сохранить в папку…» для сгенерированного ---------- */
+/* Нативный диалог выбора папки + копия файла из артефактов/скриншотов
+   Raven на диск владельца (источники ограничены на бэкенде). */
+async function saveArtifactAs(a) {
+  try {
+    const pick = await api("/api/pick-folder", { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: "{}" });
+    if (!pick.ok || !pick.path) return;      // владелец отменил
+    const res = await api("/api/save-file", { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: a.url, dir: pick.path, name: a.name }) });
+    if (res.ok) showToast("Сохранено: " + res.path, "💾");
+    else showToast("Не сохранилось: " + (res.error || "неизвестно"), "💾");
+  } catch (e) {
+    showToast("Не сохранилось: " + e.message, "💾");
+  }
+}
+
 /* ---------- 3D-просмотрщик ---------- */
+/*
+ Код сцены пишет модель, поэтому исполняется в sandbox-iframe
+ (allow-scripts, БЕЗ allow-same-origin): у фрейма opaque-origin, и его
+ fetch к локальному API уходит с Origin: null — привратник бэкенда такие
+ запросы отклоняет. localStorage в opaque-origin бросает SecurityError.
+ Раньше код исполнялся через new Function прямо на странице с полным
+ доступом к DOM, cookies/localStorage и нашему же API — одна prompt-инъекция
+ в ответе модели компрометировала окно Raven.
+*/
 function mountScene3d(container, code, height) {
   height = height || 380;
   const mount = document.createElement("div");
   mount.style.height = height + "px";
   mount.style.width = "100%";
+  mount.style.position = "relative";
   container.appendChild(mount);
 
-  let renderer, raf = 0, updateFn = null, disposed = false;
-  try {
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color("#0d0d0d");
-    scene.fog = new THREE.Fog("#0d0d0d", 8, 30);
+  const frame = document.createElement("iframe");
+  frame.style.cssText = "width:100%;height:100%;border:0;display:block";
+  frame.setAttribute("sandbox", "allow-scripts");
+  frame.setAttribute("title", "3D-сцена");
 
-    const camera = new THREE.PerspectiveCamera(55, mount.clientWidth / height, 0.1, 100);
-    camera.position.set(0, 2.2, 5);
-    camera.lookAt(0, 0, 0);
+  const safeCode = String(code).replace(/<\/(script)/gi, "<\\/$1");
+  frame.srcdoc = [
+    "<!DOCTYPE html><html><head><meta charset='utf-8'><style>",
+    "html,body{margin:0;height:100%;overflow:hidden;background:#0d0d0d}",
+    "canvas{display:block}",
+    ".err{color:#ff8f8f;font:12px/1.5 monospace;padding:10px;white-space:pre-wrap}",
+    ".bar{position:absolute;top:6px;right:6px;display:flex;gap:6px;z-index:5}",
+    ".bar button{background:#1a1f28;color:#e9e6df;border:1px solid #262d38;",
+    "border-radius:8px;padding:3px 8px;cursor:pointer;font-size:12px}",
+    "</style></head><body>",
+    "<script src='/vendor/three.min.js'></" + "script>",
+    "<script src='/vendor/OrbitControls.js'></" + "script>",
+    "<script>",
+    "(function(){",
+    "function fail(e){var d=document.createElement('div');d.className='err';",
+    "d.textContent='Сцена треснула: '+(e&&e.message||e);document.body.appendChild(d);}",
+    "try{",
+    "var scene=new THREE.Scene();",
+    "scene.background=new THREE.Color('#0d0d0d');",
+    "scene.fog=new THREE.Fog('#0d0d0d',8,30);",
+    "var camera=new THREE.PerspectiveCamera(55,innerWidth/innerHeight,0.1,100);",
+    "camera.position.set(0,2.2,5);camera.lookAt(0,0,0);",
+    "var renderer=new THREE.WebGLRenderer({antialias:true});",
+    "renderer.setSize(innerWidth,innerHeight);",
+    "renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));",
+    "document.body.appendChild(renderer.domElement);",
+    "var controls=new THREE.OrbitControls(camera,renderer.domElement);",
+    "controls.enableDamping=true;controls.dampingFactor=0.08;",
+    "scene.add(new THREE.AmbientLight('#404040',1.4));",
+    "var key=new THREE.DirectionalLight('#ffffff',2.2);key.position.set(4,6,3);",
+    "scene.add(key);",
+    "var grid=new THREE.GridHelper(20,20,0x333333,0x1e1e1e);grid.position.y=-0.02;",
+    "scene.add(grid);",
+    "addEventListener('resize',function(){camera.aspect=innerWidth/innerHeight;",
+    "camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});",
+    "var update=null;",
+    "var wrapper=new Function('THREE','scene',CODE_IN_SCENE+",
+    "\"\\n;if (typeof update === 'function') { return update; } return null;\");",
+    "update=wrapper(THREE,scene);",
+    "var clock=new THREE.Clock();var paused=false;",
+    "var bar=document.createElement('div');bar.className='bar';",
+    "var bp=document.createElement('button');bp.textContent='\\u23F8';",
+    "bp.onclick=function(){paused=!paused;bp.textContent=paused?'\\u25B6':'\\u23F8';};",
+    "var br=document.createElement('button');br.textContent='\\u27F3';",
+    "br.onclick=function(){paused=false;bp.textContent='\\u23F8';clock.stop();clock.start();};",
+    "bar.appendChild(bp);bar.appendChild(br);document.body.appendChild(bar);",
+    "(function animate(){requestAnimationFrame(animate);",
+    "if(!paused){if(update)update(clock.getElapsedTime());",
+    "controls.update();renderer.render(scene,camera);}})();",
+    "}catch(e){fail(e);}",
+    "})();",
+    "</" + "script></body></html>",
+  ].join("\n");
+  // Код сцены встраивается в inline-скрипт srcdoc. Единственная надёжная
+  // защита от разрыва тега — убрать из литерала ВСЕ сырые '<': комбинации
+  // вида "<!-- <script>" в коде от модели «проглатывали» настоящий
+  // закрывающий </script> и открывали дыру. \\u003c в JS-строке — тот же '<'.
+  const codeLiteral = JSON.stringify(safeCode).replace(/</g, "\\u003c");
+  frame.srcdoc = frame.srcdoc.replace("CODE_IN_SCENE", () => codeLiteral);
 
-    renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setSize(mount.clientWidth, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    mount.appendChild(renderer.domElement);
+  mount.appendChild(frame);
+  const hint = document.createElement("p");
+  hint.className = "art-hint";
+  hint.textContent = "зажми и вращай · колесо — зум";
+  container.appendChild(hint);
 
-    const controls = new THREE.OrbitControls(camera, renderer.domElement);
-    controls.enableDamping = true;
-    controls.dampingFactor = 0.08;
-
-    scene.add(new THREE.AmbientLight("#404040", 1.4));
-    const key = new THREE.DirectionalLight("#ffffff", 2.2);
-    key.position.set(4, 6, 3);
-    scene.add(key);
-
-    const grid = new THREE.GridHelper(20, 20, 0x333333, 0x1e1e1e);
-    grid.position.y = -0.02;
-    scene.add(grid);
-
-    // код сцены Raven: function update(t) попадает в замыкание
-    const wrapper = new Function(
-      "THREE", "scene",
-      `${code}\n;if (typeof update === "function") { return update; } return null;`
-    );
-    const maybeUpdate = wrapper(THREE, scene);
-    if (typeof maybeUpdate === "function") updateFn = maybeUpdate;
-
-    const clock = new THREE.Clock();
-    let paused = false;
-    (function animate() {
-      if (disposed) return;
-      raf = requestAnimationFrame(animate);
-      if (!paused) {
-        updateFn && updateFn(clock.getElapsedTime());
-        controls.update();
-        renderer.render(scene, camera);
-      }
-    })();
-
-    // кнопки: пауза / сброс
-    const bar = document.createElement("div");
-    bar.className = "art-toolbar";
-    const btnPause = document.createElement("button");
-    btnPause.className = "act"; btnPause.textContent = "⏸";
-    btnPause.title = "Пауза/продолжить";
-    btnPause.onclick = () => { paused = !paused; btnPause.textContent = paused ? "▶" : "⏸"; };
-    const btnReset = document.createElement("button");
-    btnReset.className = "act"; btnReset.textContent = "⟳"; btnReset.title = "Сброс";
-    btnReset.onclick = () => { paused = false; btnPause.textContent = "⏸"; clock.stop(); clock.start(); };
-    bar.appendChild(btnPause); bar.appendChild(btnReset);
-    container.appendChild(bar);
-
-    const hint = document.createElement("p");
-    hint.className = "art-hint";
-    hint.textContent = "зажми и вращай · колесо — зум";
-    container.appendChild(hint);
-
-    const onResize = () => {
-      if (disposed || !mount.clientWidth) return;
-      camera.aspect = mount.clientWidth / height;
-      camera.updateProjectionMatrix();
-      renderer.setSize(mount.clientWidth, height);
-    };
-    window.addEventListener("resize", onResize);
-
-    return () => {
-      disposed = true;
-      cancelAnimationFrame(raf);
-      window.removeEventListener("resize", onResize);
-      controls.dispose();
-      renderer.dispose();
-      renderer.domElement.remove();
-    };
-  } catch (e) {
-    const err = document.createElement("div");
-    err.className = "art-error";
-    err.innerHTML = `<b>Сцена треснула</b><span></span>`;
-    err.querySelector("span").textContent = e.message || "код с ошибкой";
-    container.appendChild(err);
-    return () => {};
-  }
+  // удаление iframe останавливает его скрипты и RAF — dispose тривиален
+  return () => { try { frame.remove(); } catch (e) {} };
 }
 
 /* ---------- мелодия ---------- */
@@ -237,6 +248,88 @@ function mountMelody(container, data) {
   };
 }
 
+/* ---------- GLB-просмотрщик (TripoSR: картинка → 3D) ---------- */
+/* Модель придёт как файл-артефакт .glb: родитель качает бинарник (с ключом
+   LAN), внутрь sandbox-iframe передаёт base64 — фрейм без allow-same-origin
+   сам fetch делать не может (привратник отклоняет Origin: null). */
+async function mountGLB(container, url, height) {
+  height = height || 380;
+  const mount = document.createElement("div");
+  mount.style.cssText = `height:${height}px;width:100%;position:relative`;
+  container.appendChild(mount);
+  const note = document.createElement("div");
+  note.className = "art-error";
+  note.textContent = "загружаю модель…";
+  mount.appendChild(note);
+  let b64 = "";
+  try {
+    const r = await fetch(withKey(url));
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const buf = new Uint8Array(await r.arrayBuffer());
+    let s = "";
+    for (let i = 0; i < buf.length; i += 0x8000) {
+      s += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+    }
+    b64 = btoa(s);
+  } catch (e) {
+    note.textContent = "модель не скачалась: " + e.message;
+    return;
+  }
+
+  const frame = document.createElement("iframe");
+  frame.style.cssText = "width:100%;height:100%;border:0;display:block";
+  frame.setAttribute("sandbox", "allow-scripts");
+  frame.setAttribute("title", "3D-модель");
+  frame.srcdoc = [
+    "<!DOCTYPE html><html><head><meta charset='utf-8'><style>",
+    "html,body{margin:0;height:100%;overflow:hidden;background:#0d0d0d}",
+    "canvas{display:block}",
+    ".err{color:#ff8f8f;font:12px/1.5 monospace;padding:10px}",
+    "</style></head><body>",
+    "<script src='/vendor/three.min.js'></" + "script>",
+    "<script src='/vendor/OrbitControls.js'></" + "script>",
+    "<script src='/vendor/GLTFLoader.js'></" + "script>",
+    "<script>",
+    "const B64='" + b64 + "';",
+    "(function(){try{",
+    "var scene=new THREE.Scene();",
+    "scene.background=new THREE.Color('#0d0d0d');",
+    "var camera=new THREE.PerspectiveCamera(50,innerWidth/innerHeight,0.01,100);",
+    "var renderer=new THREE.WebGLRenderer({antialias:true});",
+    "renderer.setSize(innerWidth,innerHeight);",
+    "renderer.setPixelRatio(Math.min(devicePixelRatio||1,2));",
+    "document.body.appendChild(renderer.domElement);",
+    "var controls=new THREE.OrbitControls(camera,renderer.domElement);",
+    "controls.enableDamping=true;",
+    "scene.add(new THREE.AmbientLight('#ffffff',1.1));",
+    "var key=new THREE.DirectionalLight('#ffffff',2.0);key.position.set(3,5,4);",
+    "scene.add(key);var fill=new THREE.DirectionalLight('#8899ff',0.7);",
+    "fill.position.set(-4,2,-3);scene.add(fill);",
+    "var bin=atob(B64),n=bin.length,bytes=new Uint8Array(n);",
+    "for(var i=0;i<n;i++)bytes[i]=bin.charCodeAt(i);",
+    "new THREE.GLTFLoader().parse(bytes.buffer,'',function(gltf){",
+    "document.body.querySelectorAll('.err').forEach(function(e){e.remove();});",
+    "var obj=gltf.scene;",
+    "var box=new THREE.Box3().setFromObject(obj);",
+    "var size=box.getSize(new THREE.Vector3());",
+    "var center=box.getCenter(new THREE.Vector3());",
+    "var maxDim=Math.max(size.x,size.y,size.z)||1;",
+    "obj.position.sub(center);",
+    "obj.scale.setScalar(2/maxDim);",
+    "scene.add(obj);",
+    "camera.position.set(0,1.2,3);camera.lookAt(0,0,0);",
+    "},function(e){document.body.innerHTML=",
+    "'<div class=\"err\">GLB не разобрался: '+e.message+'</div>';});",
+    "(function loop(){requestAnimationFrame(loop);controls.update();",
+    "renderer.render(scene,camera);})();",
+    "}catch(e){document.body.innerHTML=",
+    "'<div class=\"err\">'+(e&&e.message||e)+'</div>';}})();",
+    "</" + "script></body></html>",
+  ].join("\n");
+  mount.removeChild(note);
+  mount.appendChild(frame);
+}
+
 /* ---------- карточка артефакта ---------- */
 function renderArtifactCard(a /* {name,kind,content,url} */) {
   const wrap = document.createElement("div");
@@ -248,14 +341,17 @@ function renderArtifactCard(a /* {name,kind,content,url} */) {
     scene3d: ["⬡", "3D-сцена"], melody: ["♪", "Мелодия"],
     svg: ["✦", "Векторная картинка"], html: ["⌘", "HTML-страница"],
     mermaid: [" diagram", "Диаграмма"], chart: ["▟", "График"],
+    audio: ["♫", "Аудио"], glb: ["⬢", "3D-модель"],
     file: ["⎘", "Файл"],
   };
   const [icon, label] = META[a.kind] || META.file;
   head.innerHTML = `<span class="art-ico">${icon}</span><span class="art-name"></span>` +
     `<span class="art-kind">${label}</span>` +
+    `<button class="act art-save" title="Сохранить в папку…">💾</button>` +
     `<button class="act art-dl" title="Скачать">⭳</button>`;
   head.querySelector(".art-name").textContent = a.name;
-  head.querySelector(".art-dl").onclick = () => location.href = a.url;
+  head.querySelector(".art-dl").onclick = () => location.href = withKey(a.url);
+  head.querySelector(".art-save").onclick = () => saveArtifactAs(a);
   wrap.appendChild(head);
 
   const body = document.createElement("div");
@@ -281,21 +377,27 @@ function renderArtifactCard(a /* {name,kind,content,url} */) {
     holder.className = "art-mermaid";
     holder.textContent = a.content;
     body.appendChild(holder);
-    if (window.mermaid) {
+    // mermaid — 3.3 МБ: грузим только когда диаграмма реально появилась
+    ensureMermaid().then(() => {
+      if (!holder.isConnected) return;
       try {
         mermaid.initialize({ startOnLoad: false, theme: "dark",
-                             fontFamily: "Segoe UI" });
+                             fontFamily: "Segoe UI", securityLevel: "strict" });
         mermaid.run({ nodes: [holder] }).catch(() => {});
       } catch (e) {
         holder.classList.add("art-error");
         holder.textContent = "Mermaid: " + e.message;
       }
-    }
+    }).catch((e) => {
+      holder.classList.add("art-error");
+      holder.textContent = "Mermaid: " + e.message;
+    });
   } else if (a.kind === "chart") {
     const canvas = document.createElement("canvas");
     canvas.height = 240;
     body.appendChild(canvas);
-    if (window.Chart) {
+    ensureChart().then(() => {
+      if (!canvas.isConnected || !window.Chart) return;
       try {
         const cfg = JSON.parse(a.content);
         cfg.options = Object.assign({ responsive: true,
@@ -310,10 +412,22 @@ function renderArtifactCard(a /* {name,kind,content,url} */) {
         body.classList.add("art-error");
         body.textContent = "Chart: " + e.message;
       }
-    }
+    }).catch((e) => {
+      body.classList.add("art-error");
+      body.textContent = "Chart: " + e.message;
+    });
   } else if (a.kind === "scene3d") {
-    if (window.THREE) mountScene3d(body, a.content, 340);
-    else body.innerHTML = `<p class="art-error">three.js не загрузился</p>`;
+    // three грузится внутри sandbox-iframe, основной THREE не нужен
+    wrap._dispose = mountScene3d(body, a.content, 340);
+  } else if (a.kind === "glb") {
+    mountGLB(body, a.url, 340);
+  } else if (a.kind === "audio") {
+    const player = document.createElement("audio");
+    player.className = "art-audio";
+    player.controls = true;
+    player.src = withKey(a.url);
+    player.preload = "metadata";
+    body.appendChild(player);
   } else if (a.kind === "melody") {
     let data = null;
     try { data = JSON.parse(a.content); } catch (e) {}
@@ -386,7 +500,7 @@ async function openNest() {
       `<button class="del" title="Скачать">⭳</button>`;
     el.querySelector(".t").textContent = a.name;
     el.querySelector(".t").onclick = () => { $("nestPanel").classList.add("hidden"); };
-    el.querySelector(".del").onclick = () => location.href = a.url;
+    el.querySelector(".del").onclick = () => location.href = withKey(a.url);
     list.appendChild(el);
   }
 }
@@ -395,9 +509,10 @@ async function downloadNestZip() {
   if (!state.currentId) return;
   const d = await api(`/api/artifacts/${state.currentId}`);
   if (!d.artifacts.length) return;
+  await ensureJSZip();
   const zip = new JSZip();
   for (const a of d.artifacts) {
-    const r = await fetch(a.url);
+    const r = await fetch(withKey(a.url));
     zip.file(a.name, await r.text());
   }
   const blob = await zip.generateAsync({ type: "blob" });

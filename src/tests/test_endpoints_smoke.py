@@ -62,6 +62,8 @@ GET_OK = [
     "/api/heartbeat",
     "/api/memory_graph",
     "/api/backup",
+    "/api/fs/list",
+    "/api/models",
 ]
 
 POST_OK = [
@@ -89,6 +91,19 @@ POST_OK = [
     ("/api/tts", {"text": "привет", "rate": 0}),
     ("/api/stop", {}),
     ("/api/restart-brain", {}),
+    ("/api/wake_state", {"on": False}),
+    ("/api/perspectives", {"content": "smoke вопрос"}),
+    ("/api/srs/enroll", {}),
+    ("/api/srs/quiz", {}),
+    ("/api/pick-folder", {"dry": True}),
+    ("/api/messages/delete", {"id": "нет-такого"}),
+    ("/api/skills/import", {"path": "L:" + chr(92) + "нет-такой"}),
+    ("/api/db_check", {}),
+    # неизвестный источник → 400 (не трогаем реальные артефакты)
+    ("/api/save-file", {"url": "/api/нет-такого/x", "dir": "L:" + chr(92) + "нет-такой"}),
+    ("/api/missions", {"text": "smoke-миссия", "time": "99:99"}),   # 400 по времени
+    ("/api/missions/delete", {"id": "нет-такого"}),                  # 400
+    ("/api/missions/toggle", {"id": "нет-такого"}),                  # 400
 ]
 
 # маршруты, которые smoke осознанно не трогает, — и почему
@@ -108,6 +123,7 @@ SKIPPED = {
     "/api/restore": "raw-zip + X-Confirm; проверен в test_backup_restore",
     "/api/shutdown": "выключает приложение",
     "/api/artifact/": "отдаёт файл артефакта по имени",
+    "/api/srs/answer": "нужна живая карточка SRS; проверен в test_srs_telegram",
 }
 
 # префиксные маршруты — их проверяют тесты с id в пути и цепочка озвучки
@@ -160,7 +176,9 @@ def test_каждый_маршрут_с_id_в_пути_отвечает(env, api
         ("GET", f"/api/artifacts/{d.cid}", None),
         ("GET", f"/api/export/{d.cid}", None),
         ("GET", f"/api/screenshots/{SHOT}", None),
-        ("GET", "/api/v14/pairs/0", None),
+        # вычёркивание пары датасета — мутация: раньше жила в GET, и чужая
+        # вкладка (запрос без Origin) могла удалить её простым <img>
+        ("DELETE", "/api/v14/pairs/0", None),
         ("POST", f"/api/conversations/{d.cid}/fork", {"message_id": d.msg}),
         ("POST", f"/api/conversations/{d.cid}/folder", {"folder": "x"}),
         ("POST", f"/api/conversations/{d.cid}/truncate", {"after_id": d.msg}),
@@ -211,7 +229,7 @@ def test_мусорный_параметр_в_пути_не_роняет_сер�
 
 
 def test_статика_ui_раздаётся(env, api):
-    for path in ("/", "/app.js", "/style.css"):
+    for path in ("/", "/app.js", "/vendor.js", "/i18n.js", "/style.css"):
         code, _, _ = api(path)
         assert code == 200, f"{path} → {code}"
 

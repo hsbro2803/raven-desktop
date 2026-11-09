@@ -122,6 +122,6 @@ def run(args, ctx):
         for _, row in head.iterrows():
             cells = "; ".join(f"{c}={_fmt_num(v)}" for c, v in
                               row.items())
-            out.append(f"  " + cells[:220])
+            out.append("  " + cells[:220])
 
     return "\n".join(out)

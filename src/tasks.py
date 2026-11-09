@@ -44,7 +44,10 @@ def _worker(q):
             continue
         with _lock:
             _names["running"].append(job.name)
-            _names["queued"] = [j.name for j in list(q.queue)]
+            # в очереди может лежать sentinel None (сигнал сворачивания) —
+            # у него нет .name, и без фильтра воркер падал в фоне
+            _names["queued"] = [j.name for j in list(q.queue)
+                                if isinstance(j, _Job)]
         try:
             job.fn(*job.args, **job.kwargs)
         except Exception as e:               # фон не должен ронять приложение

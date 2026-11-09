@@ -66,9 +66,12 @@ class LlamaManager:
     Состояния: stopped -> starting -> loading -> ready | error
     """
 
-    def __init__(self, llama_dir: Path, models_dir: Path, port=8768):
+    def __init__(self, llama_dir: Path, models_dir: Path, port=8768,
+                 log_dir=None):
         self.llama_dir = Path(llama_dir)
         self.models_dir = Path(models_dir)
+        # лог сервера — в data/: раньше он сваливался в корень приложения
+        self.log_dir = Path(log_dir) if log_dir else models_dir.parent
         self.port = port
         self.api_key = secrets.token_urlsafe(24)
         self.proc = None
@@ -78,6 +81,7 @@ class LlamaManager:
         self.gpu_used = False
         self.model_path = ""
         self.started_at = 0
+        self._server_log = None
         self._lock = threading.Lock()
         self._last_settings = {}
         self._auto_restarts = 0
@@ -163,9 +167,29 @@ class LlamaManager:
     def available_backends(self):
         return [k for k in ("cuda", "vulkan") if self._exe(k).exists()]
 
+    @staticmethod
+    def _ngl_for(model, use_gpu):
+        """Сколько слоёв отдать на GPU. 99 = все. Тяжёлые модели (>6.5 ГБ
+        весов при 8 ГБ VRAM) не влезают целиком — llama.cpp отдаёт ~половину
+        слоёв на GPU, остальное CPU: медленнее, но стабильно и без OOM."""
+        if not use_gpu:
+            return "0"
+        try:
+            gb = Path(model).stat().st_size / 2**30
+        except OSError:
+            return "99"
+        return "99" if gb <= 6.5 else "28"
+
     def find_model(self, model_path=""):
-        if model_path and Path(model_path).exists():
-            return Path(model_path)
+        # голое имя из настроек резолвится в models/: find_model("X.gguf")
+        # ищет и по CWD, и в папке моделей, иначе настройка молча игнорится
+        if model_path:
+            p = Path(model_path)
+            if p.exists():
+                return p
+            p2 = self.models_dir / Path(model_path).name
+            if p2.exists():
+                return p2
         if self.models_dir.exists():
             ggufs = sorted(self.models_dir.glob("*.gguf"))
             if ggufs:
@@ -235,7 +259,10 @@ class LlamaManager:
                     "--host", "127.0.0.1",
                     "--port", str(self.port),
                     "-c", str(ctx),
-                    "-ngl", "99" if use_gpu else "0",
+                    # модель тяжелее свободной VRAM (например, 14B Q4 = 8.4 ГБ
+                    # при 8 ГБ карты) — все слои на GPU не влезут: часть слоёв
+                    # оставляем на CPU, иначе OOM на аллокации весов
+                    "-ngl", self._ngl_for(model, use_gpu),
                     # квантованный KV-кэш: вдвое меньше VRAM — на 8 ГБ впритык
                     # иначе виден OOM на аллокации KV (ErrorOutOfDeviceMemory)
                     "-ctk", "q8_0", "-ctv", "q8_0",
@@ -252,10 +279,17 @@ class LlamaManager:
                 # может словить OOM на аллокации KV-кэша
                 for attempt in range(2 if use_gpu else 1):
                     try:
-                        # вывод сервера — в файл: иначе причины падений теряются
-                        log_dir = self.models_dir.parent
+                        # вывод сервера — в файл: иначе причины падений теряются.
+                        # прежний хэндл закрываем: каждая попытка запуска
+                        # открывала новый файл и протекала дескрипторами
+                        try:
+                            if self._server_log and not self._server_log.closed:
+                                self._server_log.close()
+                        except Exception:
+                            pass
+                        self.log_dir.mkdir(parents=True, exist_ok=True)
                         self._server_log = open(
-                            log_dir / "llama_server.log", "ab")
+                            self.log_dir / "llama_server.log", "ab")
                         self.proc = subprocess.Popen(
                             cmd,
                             stdout=self._server_log,

@@ -34,21 +34,38 @@ class SD:
         models = sorted(self.models_dir().glob("*.safetensors"),
                         key=lambda p: p.stat().st_mtime, reverse=True)
         self.model = models[0] if models else None
+        # Flux Schnell (GGUF): каталог models/flux — модель + кодировщики + VAE.
+        # Качество заметно выше SD-Turbo (~88 против ~65), но тяжелее и медленнее.
+        self.flux_dir = self.models_dir() / "flux"
+        self.flux_model = None
+        self.clip_l = self.t5xxl = self.vae = None
+        if self.flux_dir.is_dir():
+            self.flux_model = next(iter(self.flux_dir.glob("flux*.gguf")), None)
+            self.clip_l = next(iter(self.flux_dir.glob("clip_l*.safetensors")),
+                               None)
+            self.t5xxl = next(iter(self.flux_dir.glob("t5xxl*.gguf")), None)
+            self.vae = next(iter(self.flux_dir.glob("ae*.safetensors")), None)
 
     def models_dir(self) -> Path:
         return self.dir / "models"
 
     @property
+    def flux_ok(self) -> bool:
+        return bool(self.exe and self.flux_model and self.clip_l
+                    and self.t5xxl and self.vae)
+
+    @property
     def ok(self) -> bool:
-        return bool(self.exe and self.model and self.model.exists())
+        return bool(self.exe and (self.flux_ok
+                                  or (self.model and self.model.exists())))
 
     def generate(self, prompt: str, width: int = 512, height: int = 512,
-                 steps: int = 2, seed: int = -1) -> dict:
+                 steps: int = 0, seed: int = -1) -> dict:
         """Сгенерировать картинку. Возвращает {"path": ..., "seconds": ...}."""
         if not self.ok:
             raise RuntimeError("SD не установлен (нужен app/sd/bin/sd-cli.exe "
                                "и app/sd/models/*.safetensors)")
-        prompt = " ".join(str(prompt).split())[:600]
+        prompt = " ".join(str(prompt).split())[:900]
         stamp = time.strftime("%Y%m%d_%H%M%S")
         out = self.out_dir / f"image_{stamp}.png"
         n = 1
@@ -56,17 +73,38 @@ class SD:
             out = self.out_dir / f"image_{stamp}_{n}.png"
             n += 1
 
-        cmd = [
-            str(self.exe),
-            "-m", str(self.model),
-            "-p", prompt,
-            "--steps", str(steps),
-            "--cfg-scale", "1.0",       # SD-Turbo: без классификатора
-            "-W", str(width), "-H", str(height),
-            "-o", str(out),
-            "--offload-to-cpu",         # веса в RAM — VRAM хватает при мозге
-            "--vae-tiling",
-        ]
+        if self.flux_ok:
+            # Flux Schnell: 4 шага, cfg 1.0 — фирменный рецепт Schnell
+            steps = steps or 4
+            cmd = [
+                str(self.exe),
+                "-m", str(self.flux_model),
+                "--clip_l", str(self.clip_l),
+                "--t5xxl", str(self.t5xxl),
+                "--vae", str(self.vae),
+                "--vae-format", "flux",
+                "-p", prompt,
+                "--steps", str(steps),
+                "--cfg-scale", "1.0",
+                "--sampling", "euler",
+                "-W", str(width), "-H", str(height),
+                "-o", str(out),
+                "--offload-to-cpu",         # кодировщики в RAM, VRAM не рвём
+                "--vae-tiling",
+            ]
+        else:
+            steps = steps or 4
+            cmd = [
+                str(self.exe),
+                "-m", str(self.model),
+                "-p", prompt,
+                "--steps", str(steps),
+                "--cfg-scale", "1.0",       # SD-Turbo: без классификатора
+                "-W", str(width), "-H", str(height),
+                "-o", str(out),
+                "--offload-to-cpu",         # веса в RAM — VRAM хватает при мозге
+                "--vae-tiling",
+            ]
         if seed >= 0:
             cmd += ["--seed", str(seed)]
 

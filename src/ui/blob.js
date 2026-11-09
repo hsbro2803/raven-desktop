@@ -142,6 +142,7 @@ void main() { gl_Position = vec4(aPos, 0.0, 1.0); }
 
 window.BgBlob = (function () {
   let gl = null, raf = 0, started = false, uni = {};
+  let resize = null;
 
   function compile(type, src) {
     const s = gl.createShader(type);
@@ -197,12 +198,13 @@ window.BgBlob = (function () {
       gl.uniform1f(uni.swirl, 0.9);
       gl.uniform1f(uni.swirlIterations, 6.0);
 
-      const resize = () => {
+      const resizeHandler = () => {
         canvas.width = innerWidth;
         canvas.height = innerHeight;
         gl.viewport(0, 0, canvas.width, canvas.height);
         gl.uniform2f(uni.resolution, canvas.width, canvas.height);
       };
+      resize = resizeHandler;
       addEventListener("resize", resize);
       resize();
 
@@ -223,6 +225,10 @@ window.BgBlob = (function () {
     if (raf) cancelAnimationFrame(raf);
     raf = 0;
     started = false;
+    if (resize) {
+      removeEventListener("resize", resize);
+      resize = null;
+    }
     gl = null;
   }
 

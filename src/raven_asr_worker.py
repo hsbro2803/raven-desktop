@@ -13,7 +13,6 @@ import traceback
 import wave
 from pathlib import Path
 
-import sherpa_onnx
 
 
 def read_wav(path: Path):

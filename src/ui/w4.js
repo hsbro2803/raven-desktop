@@ -24,7 +24,9 @@ function updateHealthDots() {
   };
   set("hdBrain", s.model_state === "ready",
       "Мозг: " + (s.model_state === "ready" ? "готов (" + s.backend_kind.toUpperCase() + ")" : s.model_state));
-  set("hdDisk", s.disk_free_gb < 0 || s.disk_free_gb > 5,
+  // «н/д» (disk_free_gb < 0) — не «всё хорошо»: точка серой не бывает, оставим
+  // красной, чтобы странность метрики бросалась в глаза
+  set("hdDisk", s.disk_free_gb > 5,
       "Диск: " + (s.disk_free_gb < 0 ? "н/д" : s.disk_free_gb + " ГБ свободно"));
   set("hdRam", s.ram_load < 0 || s.ram_load < 92,
       "ОЗУ загружено: " + (s.ram_load < 0 ? "н/д" : s.ram_load + "%"));
@@ -66,13 +68,8 @@ async function editMessage(m) {
     showToast("Не удалось править: " + e.message);
     return;
   }
-  // убрать из DOM это сообщение и всё после
-  const box = $("messages");
-  let seen = false;
-  for (const el of [...box.querySelectorAll(".msg")]) {
-    if (el === el._editTarget) continue;
-  }
-  // проще: перезагрузить диалог, затем подставить текст
+  // убрать из DOM это сообщение и всё после — проще перезагрузить диалог,
+  // затем подставить текст в поле ввода
   const ta = $("input");
   ta.value = m.content;
   autosize();
@@ -177,13 +174,25 @@ async function addTodo() {
 
 /* уведомления: опрос каждые 20 с */
 let lastNotifTs = Date.now() / 1000 - 5;
+
+/* Системные уведомления: раньше только проверяли permission === granted,
+   но никто не запрашивал разрешение — тосты Windows не приходили почти
+   никогда. Просим при первом клике по документу (браузер даёт запросить
+   только из пользовательского жеста) и перед первой отправкой. */
+function ensureNotificationPermission() {
+  if (!window.Notification || Notification.permission !== "default") return;
+  try { Notification.requestPermission(); } catch (e) {}
+}
+document.addEventListener("click", ensureNotificationPermission, { once: true });
+
 setInterval(async () => {
   try {
     const d = await api(`/api/notifications?since=${lastNotifTs}`);
     for (const n of d.notifications || []) {
       showToast(n.text, n.title);
+      ensureNotificationPermission();
       if (window.Notification && Notification.permission === "granted") {
-        new Notification(n.title, { body: n.text });
+        try { new Notification(n.title, { body: n.text }); } catch (e) {}
       }
     }
     if ((d.notifications || []).length) lastNotifTs = Date.now() / 1000;

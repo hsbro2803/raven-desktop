@@ -61,7 +61,14 @@ def main():
             elif role == "assistant" and q is not None:
                 a = clean(content)
                 u = clean(q)
-                if (not stopped and len(u) >= args.min_len and len(a) >= args.min_len
+                # фильтр качества: не учиться на старых ошибках модели —
+                # выдуманные [art:]-теги, маркеры без файлов, пустышки,
+                # самооправдания «я текстовая модель»
+                bad = ("[art:" in a or "⟦art:" in a
+                       or "я текстовая модель" in a.lower()
+                       or a.startswith("Ошибка"))
+                if (not stopped and not bad
+                        and len(u) >= args.min_len and len(a) >= args.min_len
                         and len(u) <= args.max_len and len(a) <= args.max_len
                         and u.lower() not in seen):
                     seen.add(u.lower())

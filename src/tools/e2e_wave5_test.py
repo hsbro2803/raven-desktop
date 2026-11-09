@@ -29,7 +29,7 @@ def api(path, data=None, method=None, raw=False, headers=None, timeout=300):
 
 
 def notifications():
-    return api(f"/api/notifications?since=0")["notifications"]
+    return api("/api/notifications?since=0")["notifications"]
 
 
 print("1) Watchdog: убиваю llama-server — мозг должен сам перезапуститься")

@@ -2,5 +2,8 @@
 # лёгкие weights не тянутся, тесты не требуют GPU.
 #
 #   python -m pip install -r requirements-dev.txt
+#   python -m ruff check src
 #   cd src && python -m pytest -q
 pytest>=8
+ruff>=0.6
+pypdf          # тесты FTS/OCR-проводки открывают минимальный PDF

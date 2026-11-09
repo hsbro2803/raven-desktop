@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """E2E волна 10: персоны, статистика, поиск, приватный режим, A/B, папки."""
 import json
-import time
 import urllib.request
 
 BASE = "http://127.0.0.1:8767"

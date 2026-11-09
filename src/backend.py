@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """HTTP-бэкенд Raven: раздаёт UI и REST/SSE API для окна приложения."""
 import json
+import sqlite3
 import logging
 import os
 import shutil
-import subprocess
 import sys
 import re
 import secrets
@@ -18,12 +18,25 @@ from pathlib import Path
 import importer
 import nettext
 import plugins_mgr
-import raven_protocol
 import speech as speech_mod
 import tasks
 import tools_def
 import cloud as cloud_mod
-from raven_protocol import MOOD_META, parse_raven_reply, strip_for_speech
+from raven_protocol import parse_raven_reply
+from gen_slot import (MAX_QUEUE, PLATFORM_WAIT_S, SLOT_WAIT_S,
+                      AUX_WAIT_S, gen_queue_info, gen_state_fill,  # noqa: F401
+                      slot_acquire, slot_call, slot_cancel_queue,
+                      slot_release)  # noqa: F401 — реэкспорт
+from prompts import (_ctx_counter, build_platform_prompt,
+                      build_system_prompt, rank_of, resolve_thinking,
+                      auto_thinking)  # noqa: F401 — реэкспорт
+from raven_utils import (_content_disposition, audit_tool,
+                         auto_extract_memory, bump_stat,
+                         collect_due_reminders, compose_briefing,
+                         compose_day_summary, find_free_port,  # noqa: F401
+                         generate_title_async, hygiene_clean, local_ips,
+                         make_lesson, memory_consolidate,
+                         memory_graph_data, windows_autostart)  # noqa: F401 — реэкспорт
 
 APP_NAME = "Raven"
 START_TS = time.time()
@@ -35,817 +48,39 @@ BRAIN_NAME = "I.R."
 log = logging.getLogger("raven.backend")
 
 
-def artifact_protocol() -> str:
-    """Протокол артефактов (порт из «Raven Web (единый)», ветка v2)."""
-    return """# Твои таланты — артефакты (протокол вывода, СТРОГО)
-
-## Файлы
-```file:имя_файла.расширение
-<чистое содержимое файла>
-```
-- Имя — короткое, с расширением, без путей (../ запрещены).
-- Внутри файла НЕ используй тройные обратные кавычки. Если пишешь markdown с кодом — ограждай код четырьмя тильдами (~~~~).
-- Несколько файлов проекта = несколько file-блоков подряд.
-
-## 3D-сцена
-```scene3d
-// JS-код. Доступно: THREE (модуль three), scene (THREE.Scene).
-// Камера уже настроена в (0, 2.2, 5), смотрит в начало координат. Освещение можешь добавлять сам.
-// Фон сцены тёмный (#0d0d0d). Добавляй меши, свет, группы.
-// Опционально: определи function update(t) { ... } — вызывается каждый кадр, t в секундах. Вращай/анимируй объекты.
-```
-- Только primitives THREE (BoxGeometry, TorusKnotGeometry, IcosahedronGeometry и т.п.), материалы MeshStandardMaterial/MeshPhysicalMaterial, света, группы. Никаких загрузчиков моделей, fetch, DOM, внешних URL.
-
-## Мелодия
-```melody
-{"title": "Название", "bpm": 112, "wave": "triangle", "notes": [{"p": "A4", "d": 0.5}, {"p": "C5", "d": 0.25}, {"r": 0.25}]}
-```
-- wave: sine | square | triangle | sawtooth. notes: p — нота вроде "C4"/"F#5"/"Bb3" (или null для паузы), d — длительность в долях (1 = целая нота, обычно 0.25/0.5). "r" с числом = пауза.
-- Мелодия 16–40 нот, осмысленная, с ритмом; можно указать "bass": [...] — второй голос аналогичного формата.
-
-## Векторная картинка (SVG)
-```svg:figure.svg
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">...</svg>
-```
-- Чистый SVG БЕЗ скриптов: логотипы, иконки, схемы, простые иллюстрации.
-
-## HTML-страница
-```html:page.html
-<!DOCTYPE html><html>...стили и скрипты внутри...</html>
-```
-- Самодостаточная страница; покажется во встроенной песочнице.
-
-## Диаграмма (Mermaid)
-```mermaid:diagram
-flowchart TD; A-->B;
-```
-- Обычный Mermaid-синтаксис: flowchart, sequenceDiagram, mindmap и т.д.
-
-## График (Chart.js)
-```chart:chart.json
-{"type": "bar", "data": {"labels": ["Янв", "Фев"], "datasets": [{"label": "Продажи", "data": [12, 19]}]}}
-```
-- Конфиг Chart.js: type (bar|line|pie|doughnut|radar), data с labels/datasets.
-
-## Настроение
-В самом КОНЦЕ ответа поставь один тег, отражающий твой отклик на ситуацию: <<mood:calm>> / <<mood:focused>> / <<mood:excited>> / <<mood:mischievous>> / <<mood:sleepy>>
-
-## ПРИМЕР ИДЕАЛЬНОГО ОТВЕТА (так выглядят артефакты на практике)
-Пользователь: Сочини мелодию из 4 нот.
-Твой ответ — СРАЗУ блоки, без слов «создам», «сделаю», без описаний действий:
-Конечно! Вот мелодия:
-```melody
-{"title": "Привет", "bpm": 100, "wave": "triangle", "notes": [{"p": "C4", "d": 0.5}, {"p": "E4", "d": 0.5}, {"p": "G4", "d": 0.5}, {"p": "C5", "d": 0.5}]}
-```
-<<mood:excited>>
-
-ЗАПОМНИ: артефакт — это СЫРОЙ блок ``` прямо в тексте ответа, а не «действие».
-НИКОГДА не пиши маркеры ⟦art:…⟧ в ответе — они подставляются системой автоматически; твоя задача — только сырой блок ```. Не рассказывай, что ты «создал» или «запустил» — просто ВЫДАЙ блоки.
-
-## Память (модельная)
-Когда пользователь сообщает что-то важное о себе (имя, стек, проекты, вкусы, цели) — добавь в конец ответа теги:
-<<mem:fact|Имя пользователя — Алекс>>
-<<mem:preference|Предпочитает Python и тёмные темы>>
-<<mem:project|Строит ассистента Raven>>
-- Виды: fact (факт), preference (вкус/предпочтение), project (проект/цель).
-- Не запоминай пустяки и содержание текущего диалога. 1–2 тега максимум за ответ.
-- Теги — ДОБАВКА к ответу, а не сам ответ: всегда пиши обычный видимый текст
-  (хотя бы слово-подтверждение). Ответ из одних тегов — ошибка."""
-
-
-def find_free_port(start: int, tries: int = 30) -> int:
-    import socket
-    for p in range(start, start + tries):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            try:
-                s.bind(("127.0.0.1", p))
-                return p
-            except OSError:
-                continue
-    return start
-
-
-def _style_directive(store):
-    """
-    Стиль общения из выученной шкалы: голоса ▲▼ двигают style_verb /
-    style_warm в usermeta (см. /api/feedback).
-
-    ЕДИНСТВЕННАЯ реализация. Раньше таких блоков было три: два живых с
-    порогами ±0.2 (в build_system_prompt и build_platform_prompt) и один
-    мёртвый, который читал settings["_style_verb"] — ключ, куда никто не
-    писал. Два живых могли выдать противоречивые указания в одном промпте.
-    """
-    try:
-        verb = float(store.get_meta("style_verb", "0"))
-        warm = float(store.get_meta("style_warm", "0"))
-    except (TypeError, ValueError, AttributeError):
-        return ""
-    style = []
-    if verb <= -0.5:
-        style.append("Отвечай ОЧЕНЬ кратко — владельцу хватает сути, без вступлений")
-    elif verb <= -0.2:
-        style.append("Отвечай кратко и по существу")
-    elif verb >= 0.5:
-        style.append("Отвечай развёрнуто и подробно — владельцу нравятся детали")
-    elif verb >= 0.2:
-        style.append("Отвечай развёрнуто")
-    if warm >= 0.2:
-        style.append("держи тёплый дружелюбный тон")
-    elif warm <= -0.2:
-        style.append("держи сухой деловой тон")
-    if not style:
-        return ""
-    return "Стиль общения (выучен из ваших оценок): " + "; ".join(style) + "."
-
-
-RANKS = [(110, "ЕДИНЕНИЕ"), (60, "СИМБИОЗ"), (30, "ДОВЕРИЕ"),
-         (12, "ПРИСМОТР"), (0, "ЗНАКОМСТВО")]
-
-
-def rank_of(xp: int) -> str:
-    for need, name in RANKS:
-        if xp >= need:
-            return name
-    return "ЗНАКОМСТВО"
-
-
-PERSONAS = {
-    "ir": "",
-    "coder": "Отвечай как опытный senior-разработчик: код первым, краткие пояснения, "
-             "указывай подводные камни и edge-кейсы.",
-    "writer": "Отвечай как литературный редактор: живой язык, точные слова, "
-              "избегай канцелярита и штампов.",
-    "operator": "Отвечай как системный оператор: только команды, пути и "
-                "последовательности действий. Максимум конкретики, минимум прозы.",
-}
-
-
-def build_platform_prompt(settings, store, query, knowledge):
-    """Системный промпт для внешних клиентов: персона + стиль + память +
-    знания. Без артефакт-протокола и mood/mem-тегов — наружу чистый текст.
-
-    Тот же порядок, что в build_system_prompt: сперва всё, что не зависит от
-    вопроса, в хвосте — подобранная по смыслу память и фрагменты знаний.
-    """
-    head = [settings.get("system_prompt", "")]
-    persona = PERSONAS.get(settings.get("persona", "ir"), "")
-    if persona:
-        head.append(persona)
-    head.append(f"Текущая дата: {time.strftime('%d.%m.%Y')}.")
-    tail = []
-    try:
-        directive = _style_directive(store)
-        if directive:
-            tail.append(directive)
-        lessons = store.list_lessons(limit=5)
-        if lessons:
-            tail.append("Уроки от владельца (следуй им):" + chr(10)
-                        + chr(10).join("- " + l["content"] for l in lessons))
-        memories = store.list_memories()
-        if memories:
-            if knowledge is not None and len(memories) > 12 and query:
-                memories = knowledge.rank_memories(query, memories, top_k=12)
-            tail.append("Память о пользователе:" + chr(10)
-                        + chr(10).join("- " + m["content"] for m in memories[:20]))
-        if knowledge is not None and query:
-            hits = knowledge.search(query, top_k=3)
-            if hits:
-                tail.append("Фрагменты из базы знаний (используй, если уместно):"
-                            + chr(10) + chr(10).join(
-                                f"[{h['doc']}]\n{h['text'][:900]}" for h in hits))
-    except Exception:
-        pass
-    return "\n".join(head + tail)
-
-
-MAX_QUEUE = 4        # дальше — честное 409: очередь не бесконечна
-SLOT_WAIT_S = 900    # сколько запрос готов ждать своё место у одной модели
-PLATFORM_WAIT_S = 10  # у внешнего OpenAI-клиента терпение короткое
-AUX_WAIT_S = 60      # фоновая мелочь (заголовок, память, урок) не вечнождущая
 MAX_RESTORE_BYTES = 2_000_000_000   # бэкап с артефактами весит сотни мегабайт
 
 
-def gen_state_fill(state):
-    """Поля очереди, которых может не быть в state, собранном вызывающим кодом."""
-    state.setdefault("gen_cond", threading.Condition())
-    state.setdefault("gen_queue", [])
-    state.setdefault("gen_busy", False)
-    state.setdefault("gen_owner", None)
-    state.setdefault("running_ticket", None)
-    return state
-
-
-def slot_acquire(state, cid, notify, owner=None, wait_s=None):
-    """
-    Модель одна, но второй вопрос больше не получает «мозг уже отвечает».
-
-    Запрос встаёт в FIFO-очередь, сообщает позицию в UI и ждёт слота.
-    Позиция важна: без неё «думание» длительностью в минуту выглядит
-    зависшим, и пользователь отправляет вопрос ещё раз — а это удвоенная
-    очередь.
-
-    Возвращает (слот_взят, причина_отказа). Ожидание слушает собственный
-    флаг отмены билета, а не глобальный state["cancel"]: «стоп» относится к
-    тому, что генерируется прямо сейчас, и висящий в очереди вопрос чужой
-    запрос убивать не должен. Хочем снять и очередь — slot_cancel_queue().
-
-    wait_s — сколько готов ждать именно этот клиент. Чат подождёт и
-    пятнадцать минут, внешний OpenAI-клиент нет: висящий без ответа сокет
-    для него хуже, чем честное «занято».
-    """
-    gen_state_fill(state)
-    cond = state["gen_cond"]
-    ticket = {"cid": cid, "t0": time.time(), "cancel": threading.Event()}
-    with cond:
-        if state["gen_busy"] or state["gen_queue"]:
-            if len(state["gen_queue"]) >= MAX_QUEUE:
-                return False, "queue_full"
-            state["gen_queue"].append(ticket)
-            position = len(state["gen_queue"])
-            waiting = True
-        else:
-            state["gen_busy"] = True
-            state["gen_owner"] = owner
-            state["running_ticket"] = ticket
-            state["generating"] = True
-            waiting = False
-    if not waiting:
-        return True, ""
-    try:
-        notify({"type": "queued", "position": position, "conversation_id": cid})
-    except Exception:
-        pass
-    deadline = time.time() + (SLOT_WAIT_S if wait_s is None else wait_s)
-    announced = position
-    with cond:
-        while True:
-            if ticket["cancel"].is_set():
-                if ticket in state["gen_queue"]:
-                    state["gen_queue"].remove(ticket)
-                cond.notify_all()
-                return False, "cancelled"
-            if state["gen_queue"] and state["gen_queue"][0] is ticket \
-                    and not state["gen_busy"]:
-                state["gen_queue"].pop(0)
-                state["gen_busy"] = True
-                state["gen_owner"] = owner
-                state["running_ticket"] = ticket
-                state["generating"] = True
-                cond.notify_all()
-                # «всё, моя очередь» — UI убирает плашку и включает пульс.
-                # Событие шлём всегда, даже если пользователь стоял первым:
-                # иначе первая позиция неотличима от «ничего не происходит».
-                try:
-                    notify({"type": "queue_start", "conversation_id": cid})
-                except Exception:
-                    pass
-                return True, ""
-            left = deadline - time.time()
-            if left <= 0:
-                if ticket in state["gen_queue"]:
-                    state["gen_queue"].remove(ticket)
-                cond.notify_all()
-                return False, "timeout"
-            cond.wait(min(left, 2.0))
-            if ticket in state["gen_queue"]:
-                position = state["gen_queue"].index(ticket) + 1
-                if position != announced:
-                    announced = position
-                    try:
-                        notify({"type": "queued", "position": position,
-                                "conversation_id": cid})
-                    except Exception:
-                        pass
-
-
-def slot_cancel_queue(state):
-    """Снять всё, что ждёт своей очереди. Возвращает число снятых билетов."""
-    gen_state_fill(state)
-    cond = state["gen_cond"]
-    with cond:
-        n = len(state["gen_queue"])
-        for ticket in list(state["gen_queue"]):
-            ticket["cancel"].set()
-        cond.notify_all()
-    return n
-
-
-def gen_queue_info(state):
-    """
-    Снимок очереди для /api/status.
-
-    Раньше наружу торчал только bool «генерируем», и по нему нельзя было
-    понять, занят ли мозг собой или кто-то ждёт. Диалог, стоящий в очереди,
-    UI показывает как «ждёт N» — это ровно та информация, которой не хватало,
-    чтобы не отправлять вопрос второй раз.
-    """
-    gen_state_fill(state)
-    cond = state["gen_cond"]
-    with cond:
-        return {
-            "busy": bool(state["gen_busy"]),
-            "queue": len(state["gen_queue"]),
-            "waiting": [t["cid"] for t in state["gen_queue"]],
-            "running": (state["running_ticket"] or {}).get("cid"),
-        }
-
-
-def slot_release(state, owner=None):
-    """
-    Освободить слот и разбудить голову очереди. Идемпотентно и безопасно:
-    чужой слот не освобождается, поэтому dispatcher может вызвать её в
-    finally на все случаи, включая исключение до начала генерации.
-    """
-    gen_state_fill(state)
-    cond = state["gen_cond"]
-    with cond:
-        if owner is not None and state["gen_owner"] != owner:
-            return False
-        state["gen_owner"] = None
-        state["gen_busy"] = False
-        state["running_ticket"] = None
-        state["generating"] = bool(state["gen_queue"])
-        cond.notify_all()
-    return True
-
-
-def slot_call(state, cid, fn, wait_s=None, fallback=None):
-    """
-    Один короткий вызов модели в общем слоте.
-
-    Заголовок диалога, извлечение памяти, урок из «палец вниз» — всё это
-    раньше шло в модель параллельно с ответом пользователю. Модель одна, и
-    «параллельно» означало борьбу двух запросов за один слот llama-server.
-    Не дождались слота — fallback, а не гонка.
-    """
-    owner = threading.get_ident()
-    got, _why = slot_acquire(state, cid, lambda ev: None,
-                             owner=owner, wait_s=wait_s)
-    if not got:
-        return fallback
-    try:
-        return fn()
-    finally:
-        slot_release(state, owner)
-
-
-def _ctx_counter(llama, chars_per_token=2.0):
-    """
-    count(text) → размер в токенах.
-
-    Если llama-server отвечает на /tokenize — считаем точно. Если нет (сервер
-    ещё не поднялся, эндпоинта нет в этой сборке, запрос не дождался ответа) —
-    возвращаем символьную оценку: для кириллицы примерно 2 символа на токен, та
-    же оценка, что стояла в коде раньше. Оценка грубая, но монотонная: хуже
-    недооценить бюджет, чем переоценить, — поэтому делитель не занижаем.
-    """
-    def count(text):
-        n = None
-        try:
-            if text and hasattr(llama, "count_tokens"):
-                n = llama.count_tokens(text)
-        except Exception:
-            n = None
-        if n is None:
-            return max(1, int(len(text or "") / chars_per_token))
-        return n
-    return count
-
-
-def build_system_prompt(settings, store, query="", knowledge=None):
-    """
-    Системный промпт для диалога.
-
-    Порядок блоков — часть механизма, а не косметика:
-
-    1. Протокол артефактов обязан идти ПЕРВЫМ: проверено на ir-7b, дальше по
-       тексту модель его теряет.
-    2. Затем всё, что НЕ зависит от вопроса: уроки, инструкции инструментов,
-       персона, границы папок, дата, требование mood-тега. llama-server
-       переиспользует KV-кэш по общему префиксу, а агентский цикл зовёт
-       модель до 12 раз с одним и тем же префиксом — лишняя перечтайка начала
-       промпта стоит дороже самого ответа.
-    3. В хвост — только то, что меняется от запроса к запросу: подобранная по
-       смыслу память и выученный стиль. Они не должны разрывать префикс.
-
-    Раньше блоки шли вперемешку (память — между протоколом и инструментами),
-    а уроки добавлялись ДВАЖДЫ разными читателями, каждый со своим фильтром.
-    """
-    head = [artifact_protocol(), settings.get("system_prompt", "")]
-    try:
-        lessons = store.list_lessons(limit=10)
-        if lessons:
-            head.append("УРОКИ (что владелец просил учесть — соблюдай строго):"
-                        + chr(10)
-                        + chr(10).join("- " + l["content"] for l in lessons))
-    except Exception:
-        pass
-    if settings.get("agent_tools", True):
-        head.append(
-            "У тебя есть инструменты (файлы, команды, калькулятор, поиск по знаниям). "
-            "Пользуйся ими, когда нужно узнать что-то с компьютера пользователя, точно "
-            "посчитать или выполнить действие. ЛЮБУЮ арифметику с числами делай ТОЛЬКО "
-            "инструментом calculate, никогда не считай в уме — даже «2+2»: "
-            "спросили посчитать, сразу вызывай calculate с выражением. Опасные действия "
-            "пользователь подтвердит сам.\n"
-            "ВАЖНО о границах: если просят ПОКАЗАТЬ что-то в чате — сочинить мелодию, "
-            "нарисовать 3D-сцену, сделать пример кода/файла для просмотра — используй "
-            "ПРОТОКОЛ АРТЕФАКТОВ (блоки file:/scene3d/melody), а НЕ инструменты. "
-            "Инструменты — только для реальных действий на диске этого компьютера "
-            "(сохранить файл пользователю, выполнить команду)."
-        )
-        head.append(
-            "Для картинок по описанию есть generate_image (локальный Stable "
-            "Diffusion): вызови её с детальным промптом на английском — "
-            "картинка сама появится в чате, дублировать её в ответе не нужно."
-        )
-        if settings.get("hands_enabled", True):
-            head.append(
-                "У тебя есть «руки» — инструменты экрана: screen_find находит элемент "
-                "по описанию и возвращает координаты центра, screen_click / screen_type / "
-                "screen_key / screen_scroll / screen_drag выполняют действие. Схема: "
-                "сначала screen_find с кратким описанием цели, затем действие по её "
-                "координатам. Координаты бери ТОЛЬКО из screen_find или скриншота — "
-                "никогда не придумывай. Клик, печать и клавиши выполняются только с "
-                "одобрения пользователя. После действия можешь сделать screenshot и "
-                "проверить результат глазами."
-            )
-    persona = PERSONAS.get(settings.get("persona", "ir"), "")
-    if persona:
-        head.append(persona)
-    if settings.get("project_dir"):
-        head.append("Активный проект пользователя: "
-                    + settings["project_dir"]
-                    + " — файлы этой папки можно читать инструментами "
-                      "read_file/list_dir/search_files.")
-    # Модель должна знать свои границы, иначе лезет в случайные пути и
-    # получает PermissionError, которого можно было избежать одним предложением.
-    _roots = tools_def._allowed_roots(settings)
-    if _roots:
-        head.append("Разрешённые папки для чтения и записи: "
-                    + ", ".join(_roots)
-                    + " — за их пределы инструменты файла не выпускают.")
-    else:
-        head.append("Разрешённых папок для файлов сейчас нет (Настройки → "
-                    "«Разрешённые папки»). Если просят поработать с файлами — "
-                    "объясни это и предложи их указать, не угадывай пути.")
-    if settings.get("_extra_roots"):
-        head.append("Прикреплённые файлы лежат в: "
-                    + ", ".join(settings["_extra_roots"]))
-    head.append(f"Текущая дата: {time.strftime('%d.%m.%Y')}.")
-    head.append("Обязательно: в самом конце КАЖДОГО ответа ставь ровно один тег "
-                "настроения по своим чувствам от запроса: <<mood:calm>> / "
-                "<<mood:focused>> / <<mood:excited>> / <<mood:mischievous>> / <<mood:sleepy>>")
-
-    # хвост: зависит от запроса — он специально после стабильного префикса
-    tail = []
-    memories = store.list_memories()
-    if memories:
-        # память 2.0: при эмбеддингах — топ по смыслу, иначе свежие;
-        # уроки идут отдельным блоком в начале и не вытесняются памятью
-        regular = [m for m in memories
-                   if m.get("source") != "lesson" and m.get("kind") != "lesson"]
-        if knowledge is not None and len(regular) > 12 and query:
-            regular = knowledge.rank_memories(query, regular, top_k=12)
-        if regular:
-            tail.append("Долговременная память (факты о пользователе, учитывай их):")
-            for m in regular[:40]:
-                tail.append(f"- {m['content']}")
-    style = _style_directive(store)
-    if style:
-        tail.append(style)
-    if not tail:
-        return "\n".join(head)
-    return "\n".join(head) + "\n\n" + "\n".join(tail)
-
-
-AUTO_ON = ("код", "скрипт", "баг", "ошибк", "функци", "api", "sql", "regex",
-           "python", "напиши", "напиши", "реализуй", "отлад", "исправ")
-AUTO_ANALYZE = ("проанализир", "сравни", "почему", "объясни", "стратег",
-                "архитектур", "разбери", "подробно")
-
-
-def _fetch_weather(city: str) -> str:
-    """Открытый open-meteo (без ключей): текущая погода + прогноз на день."""
-    try:
-        import urllib.parse as _up
-        g = urllib.request.urlopen(
-            "https://geocoding-api.open-meteo.com/v1/search?name="
-            + _up.quote(city) + "&count=1&language=ru", timeout=8)
-        gl = json.loads(g.read()).get("results") or []
-        if not gl:
-            return "город не найден"
-        lat, lon = gl[0]["latitude"], gl[0]["longitude"]
-        f = urllib.request.urlopen(
-            "https://api.open-meteo.com/v1/forecast?latitude=%s&longitude=%s"
-            "&current=temperature_2m,weather_code,wind_speed_10m"
-            "&daily=temperature_2m_max,temperature_2m_min,"
-            "precipitation_probability_max&timezone=auto&forecast_days=1"
-            % (lat, lon), timeout=8)
-        w = json.loads(f.read())
-        cur, day = w["current"], w["daily"]
-        codes = {0: "ясно", 1: "почти ясно", 2: "переменная облачность",
-                 3: "облачно", 45: "туман", 48: "изморозь", 51: "морось",
-                 53: "морось", 55: "морось", 61: "дождь", 63: "дождь",
-                 65: "ливень", 66: "ледяной дождь", 67: "ледяной дождь",
-                 71: "снег", 73: "снег", 75: "снегопад", 77: "снежные зёрна",
-                 80: "ливни", 81: "ливни", 82: "сильные ливни",
-                 85: "снегопад", 86: "снегопад", 95: "гроза",
-                 96: "гроза с градом", 99: "гроза с градом"}
-        desc = codes.get(int(cur.get("weather_code") or 0), "нет данных")
-        out = (f"сейчас {cur['temperature_2m']:+.0f}°, {desc}, "
-               f"ветер {(cur.get('wind_speed_10m') or 0):.0f} км/ч")
-        tmax = (day.get("temperature_2m_max") or [None])[0]
-        tmin = (day.get("temperature_2m_min") or [None])[0]
-        if tmax is not None and tmin is not None:
-            out += f"; днём {tmax:+.0f}°…{tmin:+.0f}°"
-        pmax = (day.get("precipitation_probability_max") or [None])[0]
-        if pmax is not None:
-            out += f", вероятность осадков {pmax}%"
-        return out
-    except Exception as e:
-        return "не удалось получить (" + str(e) + ")"
-
-
-def memory_graph_data(store, limit=80):
-    """Граф памяти: узлы — воспоминания, связи — общие редкие слова.
-    Lite-версия Graphiti: тот же принцип (сущности+связи), но на SQLite
-    без внешней графоразы."""
-    mems = store.list_memories(limit=limit)
-    stop = {"который", "которая", "которое", "потому", "чтобы", "тогда",
-            "сейчас", "время", "пользователь", "владелец", "наприм"}
-    bags = []
-    for m in mems:
-        words = {w for w in re.findall(r"[а-яёa-z]{5,}", m["content"].lower())
-                 if w not in stop}
-        bags.append((m, words))
-    nodes = [{"id": m["id"], "label": m["content"][:70],
-              "kind": m.get("kind", "fact"),
-              "ts": m.get("created_at")} for m, _ in bags]
-    links = []
-    for i in range(len(bags)):
-        for j in range(i + 1, len(bags)):
-            shared = bags[i][1] & bags[j][1]
-            if len(shared) >= 2:
-                links.append({"source": bags[i][0]["id"],
-                              "target": bags[j][0]["id"],
-                              "w": len(shared)})
-    links.sort(key=lambda l: -l["w"])
-    return {"nodes": nodes, "links": links[:150]}
-
-
-def memory_consolidate(store, threshold=0.62, preview=False):
-    """Слияние почти-дублей памяти: остаётся самая полная формулировка.
-    preview=True — вернуть пары, ничего не удаляя."""
-    mems = store.list_memories(limit=400)
-    bags = []
-    for m in mems:
-        words = {w for w in re.findall(r"[а-яёa-z]{4,}", m["content"].lower())}
-        bags.append((m, words))
-
-    pairs = []
-    for i in range(len(bags)):
-        for j in range(i + 1, len(bags)):
-            wi, wj = bags[i][1], bags[j][1]
-            if not wi or not wj:
-                continue
-            inter = len(wi & wj)
-            jac = inter / len(wi | wj)
-            if jac >= threshold and bags[i][0]["id"] != bags[j][0]["id"]:
-                keep, drop = ((bags[i], bags[j])
-                              if len(bags[i][0]["content"]) >=
-                              len(bags[j][0]["content"]) else (bags[j], bags[i]))
-                pairs.append({"keep": keep[0]["content"],
-                              "keep_id": keep[0]["id"],
-                              "drop": drop[0]["content"],
-                              "drop_id": drop[0]["id"]})
-
-    if preview:
-        return {"pairs": [{"keep": p["keep"], "drop": p["drop"]}
-                          for p in pairs], "merged": 0}
-
-    # удаляем drop-версии, кроме тех, что кто-то оставил как keep
-    keeps = {p["keep_id"] for p in pairs}
-    removed = 0
-    for p in pairs:
-        if p["drop_id"] in keeps:
-            continue
-        store.delete_memory(p["drop_id"])
-        removed += 1
-    return {"merged": removed, "pairs": len(pairs)}
-
-
-def bump_stat(store, key, n=1):
-    store.set_meta("stat_" + key, int(store.get_meta("stat_" + key, "0")) + n)
-
-
-def auto_thinking(text: str):
-    """Эвристика авто-глубины: True/False/None (None — дефолт настроек)."""
-    t = (text or "").lower()
-    if any(k in t for k in AUTO_ON):
-        return True
-    if any(k in t for k in AUTO_ANALYZE):
-        return True
-    if len(text) < 60 and t.rstrip().endswith(("?", "!", ".")):
-        return False
-    return None
-
-
-def resolve_thinking(value, probe: str = "") -> bool:
-    """
-    В настройках thinking = False | True | "auto". Ниже по стеку
-    (llama-server, облако) нужен честный bool — иначе "auto" превращается
-    в "всегда думаем" просто потому, что непустая строка истинна.
-    """
-    if isinstance(value, str) and value.strip().lower() == "auto":
-        return bool(auto_thinking(probe))
-    return bool(value)
-
-
-def auto_extract_memory(store, llama, cid, brain, cloud_model, settings, state):
-    """Память 2.0: тихо извлекаем 1-2 устойчивых факта из последнего обмена."""
-    try:
-        msgs = store.get_messages(cid)
-        user_text = next((m["content"] for m in reversed(msgs) if m["role"] == "user"), "")
-        if len(user_text) < 20:
-            return
-        existing = {m["content"] for m in store.list_memories(60)}
-        raw = slot_call(state, cid, lambda: llama.chat_once([
-            {"role": "system", "content":
-                "Извлеки из СООБЩЕНИЯ ПОЛЬЗОВАТЕЛЯ до 2 устойчивых фактов о нём "
-                "лично (имя, профессия, проекты, предпочтения, цели, окружение). "
-                "НИКОГДА не извлекай факты об ассистенте, программе Raven или "
-                "модели I.R. — только о пользователе. Только явные и полезные "
-                "для персонализации. Верни строго JSON "
-                '{"facts": ["...", "..."]} или {"facts": []} без markdown.'},
-            {"role": "user", "content": user_text[:2000]},
-        ], max_tokens=150, temperature=0.2), wait_s=AUX_WAIT_S, fallback="")
-        if not raw:
-            return
-        m = re.search(r"\{[\s\S]*\}", raw)
-        if not m:
-            return
-        facts = json.loads(m.group(0)).get("facts") or []
-        for fact in facts[:2]:
-            if isinstance(fact, str) and len(fact.strip()) > 3 and fact.strip() not in existing:
-                store.add_memory(fact.strip(), source="auto")
-                existing.add(fact.strip())
-    except Exception:
-        pass
-
-
-def make_lesson(store, llama, state, user_text, answer_text, answer_len=0):
-    """
-    ▼-фидбэк: I.R. сам формулирует урок, который войдёт в промпт.
-
-    Раньше урок писали в двух местах и по-разному («Урок: …» с source=lesson
-    здесь и голая строка с source=model в маршруте фидбэка), поэтому каждый
-    читатель видел только половину уроков. Теперь запись одна.
-    """
-    try:
-        lesson = slot_call(state, "урок", lambda: llama.chat_once([
-            {"role": "system", "content":
-                "Владелец оценил ответ ассистента как неудачный. Сформулируй ОДИН "
-                "короткий урок для ассистента (1 предложение, что делать иначе). "
-                "Опирайся на причину: длинно/коротко/не по делу/неполно/неверно. "
-                "Верни только текст урока без кавычек."},
-            {"role": "user", "content":
-                "Запрос: " + user_text[:400] + chr(10) + chr(10) +
-                "Ответ (был неудачным): " + answer_text[:600] +
-                (chr(10) + "Длина ответа: " + str(answer_len) + " символов."
-                 if answer_len else "")},
-        ], max_tokens=80, temperature=0.3), wait_s=AUX_WAIT_S, fallback="")
-        lesson = (lesson or "").strip().strip(chr(34)).strip()
-        if not (10 <= len(lesson) <= 200):
-            return ""
-        full = "Урок: " + lesson
-        # kind="lesson" обязательно: без него урок находился только фильтром
-        # по source, а читатель вида list_memories(kind="lesson") его не видел
-        if store.find_memory_by_text(full):
-            return lesson
-        store.add_memory(full, source="lesson", kind="lesson")
-        return lesson
-    except Exception:
-        return ""
-
-
-def generate_title_async(store, llama, cid, state):
-    """Авто-заголовок диалога силами I.R. (короткий, осмысленный)."""
-    try:
-        if store.get_conv_field(cid, "titled"):
-            return
-        first_user = next((m["content"] for m in store.get_messages(cid)
-                           if m["role"] == "user"), "")
-        if not first_user:
-            return
-        title = slot_call(state, cid, lambda: llama.chat_once([
-            {"role": "system", "content":
-                "Придумай очень короткий заголовок диалога (3-5 слов, на языке "
-                "пользователя). Без кавычек и точки в конце. Верни только заголовок."},
-            {"role": "user", "content": first_user[:500]},
-        ], max_tokens=24, temperature=0.3), wait_s=AUX_WAIT_S, fallback="")
-        if not title:
-            return
-        for ch in ('"', "'", "«", "»", "\n", "\r", "."):
-            title = title.replace(ch, " ")
-        title = title.strip()[:60]
-        if title and len(title) >= 3:
-            store.rename_conversation(cid, title)
-        store.mark_titled(cid)
-    except Exception:
-        pass
-
-
-def windows_autostart(enabled: bool, exe_path: str):
-    """Ярлык в автозагрузке Windows."""
-    startup = Path(os.path.expandvars(
-        r"%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup"))
-    lnk = startup / "Raven.lnk"
-    try:
-        if enabled:
-            ps = ("$ws = New-Object -ComObject WScript.Shell;"
-                  "$lnk = $ws.CreateShortcut('" + str(lnk).replace("\\", "/") + "');"
-                  "$lnk.TargetPath = '" + exe_path.replace("\\", "/") + "';"
-                  "$lnk.WorkingDirectory = '" + str(Path(exe_path).parent).replace("\\", "/") + "';"
-                  "$lnk.Save()")
-            subprocess.run(["powershell", "-NoProfile", "-Command", ps],
-                           check=True, timeout=30, creationflags=0x08000000)
-        elif lnk.exists():
-            lnk.unlink()
-        return True
-    except Exception:
-        return False
-
-
-def html_to_text(html: str) -> str:
-    import re as _re
-    html = _re.sub(r"(?is)<(script|style|noscript)[\s\S]*?</>", " ", html)
-    html = _re.sub(r"(?i)<br\s*/?>", chr(10), html)
-    html = _re.sub(r"(?i)</(p|div|h[1-6]|li|tr)>", chr(10), html)
-    html = _re.sub(r"<[^>]+>", " ", html)
-    for a, b in (("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"),
-                 ("&gt;", ">"), ("&quot;", chr(34)), ("&#39;", "'")):
-        html = html.replace(a, b)
-    return _re.sub(r"[ 	]+", " ", html).strip()[:60000]
-
-
-def fetch_url_text(url: str) -> dict:
-    """Страница → текст; YouTube → метаданные через yt-dlp (если стоит)."""
-    from urllib.parse import urlparse
-    host = (urlparse(url).netloc or "").lower()
-    if "youtube.com" in host or "youtu.be" in host:
-        exe = shutil.which("yt-dlp")
-        if not exe:
-            return {"error": "для YouTube нужен yt-dlp (pip install yt-dlp)"}
-        out = subprocess.run([exe, "-J", "--no-playlist", url],
-                             capture_output=True, timeout=120,
-                             creationflags=0x08000000)
-        try:
-            meta = json.loads(out.stdout.decode("utf-8", "ignore"))
-            text = (meta.get("title", "") + chr(10) + (meta.get("description") or ""))[:20000]
-            return {"name": meta.get("title") or url, "text": text}
-        except Exception as e:
-            return {"error": f"yt-dlp: {e}"}
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 RavenOS"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        raw = r.read(3_000_000)
-    ctype = (r.headers.get("Content-Type") or "").lower()
-    if "html" in ctype:
-        return {"name": url, "text": html_to_text(raw.decode("utf-8", "replace"))}
-    return {"name": url, "text": raw.decode("utf-8", "replace")[:60000]}
-
-
-def zip_text_members(raw: bytes, base_name: str):
-    """Текстовые файлы ZIP-архива → [(имя, текст)]."""
+def build_backup_bytes(store, artifacts_root, state):
+    """ZIP-бэкап (база + настройки + артефакты + журнал) — общий для
+    маршрута /api/backup и расписания бэкапов в планировщике."""
     import io
     import zipfile
-    text_ext = (".txt", ".md", ".json", ".csv", ".py", ".js", ".ts", ".html",
-                ".css", ".log", ".xml", ".yaml", ".yml", ".ini", ".cfg")
-    out = []
-    with zipfile.ZipFile(io.BytesIO(raw)) as z:
-        for info in z.infolist():
-            if info.is_dir():
-                continue
-            n = info.filename
-            if n.startswith("__MACOSX") or "/." in n:
-                continue
-            if not n.lower().endswith(text_ext) or info.file_size > 1_500_000:
-                continue
-            try:
-                text = z.read(info).decode("utf-8", "replace")
-            except Exception:
-                continue
-            if len(text.strip()) > 20:
-                out.append((f"{base_name} :: {n}", text))
-            if len(out) >= 40:
-                break
-    return out
-
-
-def _content_disposition(fname_ascii: str, fname_utf: str) -> str:
-    """RFC 6266: ASCII-фолбэк + filename* в UTF-8 (заголовки не терпят кириллицу)."""
-    quoted = urllib.parse.quote(fname_utf)
-    return f'attachment; filename="{fname_ascii}"; filename*=UTF-8\'\'{quoted}'
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        tmp_db = artifacts_root.parent / "backup_tmp.db"
+        store.backup_to(tmp_db)
+        z.write(tmp_db, "raven.db")
+        tmp_db.unlink(missing_ok=True)
+        if store.settings_path.exists():
+            z.write(store.settings_path, "settings.json")
+        n_art = 0
+        for p in artifacts_root.rglob("*"):
+            if p.is_file():
+                z.write(p, "artifacts/" + str(p.relative_to(artifacts_root)))
+                n_art += 1
+        for extra in ("tools_audit.jsonl", "capture.md"):
+            p = artifacts_root.parent / extra
+            if p.is_file():
+                z.write(p, extra)
+        z.writestr("manifest.json", json.dumps({
+            "app": APP_NAME,
+            "version": state.get("version", "?"),
+            "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "counts": store.counts(),
+            "artifacts": n_art,
+        }, ensure_ascii=False))
+    return buf.getvalue()
 
 
 def make_handler(ui_dir: Path, store, llama, state, services):
@@ -864,8 +99,8 @@ def make_handler(ui_dir: Path, store, llama, state, services):
     asr_worker = services.get("asr")
     tg_service = services.get("tg")
     mcp = services.get("mcp")
-    tg_reply = services.get("tg_reply")
     apply_mcp = services.get("apply_mcp")
+    ocr = services.get("ocr")  # Windows.Media.Ocr: скан-PDF без текстового слоя
     # папка plugins/ лежит рядом с данными приложения, а не внутри src/:
     # её правит пользователь, и она должна переживать сборку exe и обновление
     plugins = services.get("plugins") or plugins_mgr.Plugins(
@@ -875,6 +110,13 @@ def make_handler(ui_dir: Path, store, llama, state, services):
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        # Таймаут сокета: SSE-запись в МЁРТВВОГО клиента (закрыли окно,
+        # обрыв сети) без него блокирует поток обработчика НАВЕЧНО —
+        # генеративный слот зависает, все следующие чаты встают в очередь,
+        # а процесс течёт. 30 с достаточно: мёртвый клиент отпускает поток
+        # (генерация продолжается без SSE, ответ сохраняется), живой —
+        # не успевает истечь между токенами.
+        timeout = 30
 
         # ---------- утилиты ----------
         def _client_gone_now(self):
@@ -917,11 +159,66 @@ def make_handler(ui_dir: Path, store, llama, state, services):
             return (parsed.hostname in ("127.0.0.1", "localhost", "::1")
                     and port == self.server.server_address[1])
 
+        def _is_own_host(self):
+            """
+            Host-заголовок должен указывать на наш же порт. Origin-проверка
+            не спасает от GET без Origin (img/script со чужой страницы), а
+            DNS-rebinding подсовывает чужой Host при честном отсутствии
+            Origin. HTTP/1.1 требует Host всегда — его отсутствие само по
+            себе подозрительно. В LAN-режиме своими считаются и адреса
+            машины в локальной сети (телефон открывает http://<ip>:порт).
+            """
+            host = (self.headers.get("Host") or "").strip().lower()
+            if not host:
+                return False
+            if host.startswith("["):  # IPv6-литерал [::1]:8767
+                close = host.find("]")
+                if close < 0:
+                    return False
+                hostname, _, port_s = host[1:close], "", host[close + 1:]
+                port = int(port_s[1:]) if port_s.startswith(":") else 80
+            else:
+                hostname, _, port_s = host.partition(":")
+                port = int(port_s) if port_s else 80
+            if hostname in ("127.0.0.1", "localhost", "::1") \
+                    and port == self.server.server_address[1]:
+                return True
+            lan_ips = state.get("lan_ips") or set()
+            return bool(lan_ips) and hostname in lan_ips \
+                and port == self.server.server_address[1]
+
+        def _lan_key_ok(self):
+            """
+            Ключ доступа с чужих устройств: заголовок X-Raven-Key (fetch из
+            UI) или ?key= в адресе (его умеют <audio>/<img> и закладка,
+            которым заголовки не передать). Только адрес в сети — не пропуск:
+            иначе Raven отвечал бы всей Wi-Fi.
+            """
+            s = store.load_settings()
+            expected = (s.get("lan_key") or "").strip()
+            if not s.get("lan_enabled") or not expected:
+                return False
+            got = (self.headers.get("X-Raven-Key") or "").strip()
+            if not got:
+                qs = urllib.parse.parse_qs(
+                    urllib.parse.urlparse(self.path).query)
+                got = (qs.get("key", [""])[0] or "").strip()
+            import hmac as _hmac
+            return bool(got) and _hmac.compare_digest(got, expected)
+
         def _api_gate(self, path):
             """True — запрос отвергнут и ответ уже отправлен."""
             if not path.startswith("/api/"):
                 return False
+            if not self._is_own_host():
+                log.warning("отклонён запрос к %s с чужим Host: %r",
+                            path, self.headers.get("Host"))
+                self._json({"error": "чужой источник запроса отклонён"}, 403)
+                return True
             if self._is_own_origin():
+                return False
+            # чужой источник: с других устройств пускаем только с ключом
+            if self._lan_key_ok():
                 return False
             log.warning("отклонён запрос к %s от чужого Origin: %r",
                         path, self.headers.get("Origin"))
@@ -963,8 +260,9 @@ def make_handler(ui_dir: Path, store, llama, state, services):
 
         def _platform_ok(self):
             key = (store.load_settings().get("platform_key") or "").strip()
-            auth = self.headers.get("Authorization", "")
-            return bool(key) and auth == f"Bearer {key}"
+            auth = (self.headers.get("Authorization", "") or "").strip()
+            import hmac as _hmac
+            return bool(key) and _hmac.compare_digest(auth, f"Bearer {key}")
 
         def _sse(self, obj):
             self.wfile.write(f"data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode("utf-8"))
@@ -1009,6 +307,8 @@ def make_handler(ui_dir: Path, store, llama, state, services):
             static = {
                 "/style.css": "text/css; charset=utf-8",
                 "/app.js": "application/javascript; charset=utf-8",
+                "/vendor.js": "application/javascript; charset=utf-8",
+                "/i18n.js": "application/javascript; charset=utf-8",
                 "/artifacts.js": "application/javascript; charset=utf-8",
                 "/voice.js": "application/javascript; charset=utf-8",
                 "/w4.js": "application/javascript; charset=utf-8",
@@ -1033,8 +333,24 @@ def make_handler(ui_dir: Path, store, llama, state, services):
             try:
                 if path == "/api/status":
                     return self.route_status()
+                if path == "/api/fs/list":
+                    return self.route_fs_list()
                 if path == "/api/conversations":
-                    return self._json({"conversations": store.list_conversations()})
+                    qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                    try:
+                        limit = int(qs.get("limit", [""])[0] or 0) or None
+                    except ValueError:
+                        limit = None
+                    try:
+                        offset = max(0, int(qs.get("offset", ["0"])[0] or 0))
+                    except ValueError:
+                        offset = 0
+                    convs = store.list_conversations(limit=limit, offset=offset)
+                    out = {"conversations": convs}
+                    if limit is not None:
+                        # total нужен UI, чтобы показать «показать ещё»
+                        out["total"] = store.count_conversations()
+                    return self._json(out)
                 if path == "/api/conversations/":
                     return self._json({"error": "not found"}, 404)
                 if path.startswith("/api/artifacts/"):
@@ -1043,7 +359,9 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     return self.route_artifact_list(cid)
                 if path.startswith("/api/artifact/"):
                     parts = path.split("/")  # /api/artifact/<cid>/<name>
-                    return self.route_artifact_file(parts[3], "/".join(parts[4:]))
+                    # имя может быть кириллическим (документы document_create)
+                    return self.route_artifact_file(
+                        parts[3], urllib.parse.unquote("/".join(parts[4:])))
                 if path.startswith("/api/tts_file/"):
                     return self.route_tts_file(path.split("/")[3])
                 if path.startswith("/api/export/"):
@@ -1065,11 +383,10 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 if path == "/api/v14/pairs":
                     return self._json({"pairs": state.get("v14_pairs", [])})
                 if path.startswith("/api/v14/pairs/"):
-                    idx = int(path.rsplit("/", 1)[1])
-                    if 0 <= idx < len(state.get("v14_pairs", [])):
-                        removed = state["v14_pairs"].pop(idx)
-                        return self._json({"ok": True, "removed": removed["messages"][1]["content"][:60]})
-                    return self._json({"error": "нет такой пары"}, 404)
+                    # вычёркивание пары — мутация, ей место в DELETE
+                    # (GET со чужой страницы не несёт Origin, и раньше
+                    # чужая вкладка могла вычеркнуть пару простым <img>)
+                    return self._json({"error": "используйте DELETE"}, 405)
                 if path == "/api/tg/status":
                     return self._json(tg_service.status())
                 if path == "/api/mcp/status":
@@ -1077,24 +394,23 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                                        "tools": sorted(mcp.tool_map.keys())})
                 if path == "/api/plugins":
                     return self._json(plugins.status())
+                if path == "/api/missions":
+                    return self._json({"missions": store.missions_list()})
                 if path == "/api/notifications":
                     since = float(urllib.parse.parse_qs(
                         urllib.parse.urlparse(self.path).query).get("since", ["0"])[0])
-                    for r in store.reminders_due():
-                        store.reminders_mark_fired(
-                            r["id"],
-                            next_at=time.time() + 86400 if r["every"] == "daily" else None)
-                        state["notifications"].append(
-                            {"id": "n" + str(time.time()), "title": "Напоминание",
-                             "text": r["text"], "ts": time.time()})
-                    return self._json({"notifications": [
-                        n for n in state["notifications"] if n["ts"] > since]})
+                    collect_due_reminders(store, state)
+                    kept = [n for n in state["notifications"] if n["ts"] > since]
+                    # очередь не чистилась никогда — за месяцы работы росла;
+                    # UI давно всё показал, хвост не нужен
+                    del state["notifications"][:-200]
+                    return self._json({"notifications": kept})
                 if path == "/api/search":
                     q = urllib.parse.parse_qs(
                         urllib.parse.urlparse(self.path).query).get("q", [""])[0].strip()
                     if len(q) < 3:
                         return self._json({"results": []})
-                    rows = store.search_messages(f"%{q}%", limit=25)
+                    rows = store.search_messages(q, limit=25)
                     return self._json({"results": rows})
                 if path == "/api/stats":
                     import time as _t
@@ -1127,6 +443,14 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     s["has_cloud_key"] = bool(key)
                     pkey = (s.get("platform_key") or "").strip()
                     s["platform_key"] = ("••••" + pkey[-4:]) if pkey else ""
+                    # токен бота — такой же секрет: наружу только хвост
+                    tkey = (s.get("tg_token") or "").strip()
+                    s["tg_token"] = ("••••" + tkey[-4:]) if tkey else ""
+                    s["has_tg_token"] = bool(tkey)
+                    # ключ LAN-доступа — тоже секрет (даёт полный доступ)
+                    lkey = (s.get("lan_key") or "").strip()
+                    s["lan_key"] = ("••••" + lkey[-4:]) if lkey else ""
+                    s["has_lan_key"] = bool(lkey)
                     return self._json({"settings": s})
                 if path == "/v1/models":
                     if not self._platform_ok():
@@ -1145,6 +469,15 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     return self._json({"ok": True})
                 if path == "/api/backup":
                     return self.route_backup()
+                if path == "/api/models":
+                    models_dir = artifacts_root.parent / "models"
+                    out = []
+                    if models_dir.is_dir():
+                        for p_ in sorted(models_dir.glob("*.gguf")):
+                            out.append({"name": p_.name,
+                                        "size_gb": round(
+                                            p_.stat().st_size / 2**30, 1)})
+                    return self._json({"models": out})
                 if path.startswith("/api/screenshots/"):
                     name = path.split("/")[3]
                     if not re.fullmatch(r"(screenshot_|image_)[\w]+\.png", name or ""):
@@ -1243,58 +576,8 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     cid = str(body.get("cid") or "")
                     if not cid:
                         return self._json({"error": "нет conversation_id"}, 400)
-                    s = store.load_settings()
-                    city = (s.get("briefing_city") or "").strip()
-                    blocks = []
-                    blocks.append("Погода: " + (_fetch_weather(city) if city
-                                   else "город не задан (Настройки)"))
-                    # живая схема напоминаний: at / every / fired
-                    # (раньше читались due_at и done — колонок нет, поэтому
-                    # даты в брифинге не показывались никогда, а fired не
-                    # фильтровался: «выполненное» лезло в утреннюю сводку)
-                    live = [r for r in store.reminders_list()
-                            if not r.get("fired")]
-                    live.sort(key=lambda r: (r["at"] is None,
-                                             r["at"] or time.time()))
-                    if live:
-                        rows = []
-                        for r in live[:5]:
-                            when = (" (на " + time.strftime(
-                                "%d.%m %H:%M", time.localtime(r["at"]))
-                                + ")") if r.get("at") else ""
-                            again = (" · каждые " + r["every"]) \
-                                if r.get("every") else ""
-                            rows.append("- " + r["text"] + when + again)
-                        blocks.append("Дела и напоминания:\n" + "\n".join(rows))
-                    else:
-                        blocks.append("Дела: напоминаний нет.")
-                    mems = store.list_memories(limit=8)
-                    if mems:
-                        blocks.append("Свежее из памяти:\n" + "\n".join(
-                            "- " + m["content"][:120] for m in mems[:8]))
-                    blocks.append("Сейчас: "
-                                  + time.strftime("%d.%m.%Y %H:%M, %A"))
-                    data = "\n\n".join(blocks)
-                    text = ""
-                    if llama.state == "ready":
-                        try:
-                            text = llama.chat_once([
-                                {"role": "system", "content":
-                                    "Собери из данных утренний брифинг "
-                                    "владельца: погода, дела, заметки из "
-                                    "памяти. 4-6 коротких строк, по-русски, "
-                                    "без воды. В конце — один тег настроения."},
-                                {"role": "user", "content": data},
-                            ], max_tokens=300, temperature=0.5)
-                        except Exception:
-                            text = ""
-                    parsed = parse_raven_reply(text or "")
-                    if parsed.text.strip():
-                        final = "☀ **Брифинг**\n\n" + parsed.text.strip()
-                    else:
-                        final = "☀ **Брифинг**\n\n" + data
-                    store.add_message(cid, "assistant", final)
-                    store.touch_conversation(cid)
+                    final = compose_briefing(store, llama,
+                                             store.load_settings(), cid)
                     return self._json({"text": final, "cid": cid})
                 if path == "/api/approve":
                     body = self._body()
@@ -1349,12 +632,26 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                             text = chr(10).join(
                                 (pg.extract_text() or "")
                                 for pg in reader.pages)
+                            if ocr is not None and len(text.strip()) < 200:
+                                scanned = ocr.pdf_text_from_bytes(raw)
+                                if scanned:
+                                    text = (text + "\n\n" if text.strip() else "") + scanned
                             tp = dest.with_suffix(".extract.txt")
                             tp.write_text(text, "utf-8")
                             meta["text_path"] = str(tp)
                             meta["preview"] = text[:300]
                         except Exception as e:
                             meta["preview"] = f"(PDF не прочитался: {e})"
+                    elif ext == "docx":
+                        try:
+                            text = nettext.extract_docx(raw)
+                            if text:
+                                tp = dest.with_suffix(".extract.txt")
+                                tp.write_text(text, "utf-8")
+                                meta["text_path"] = str(tp)
+                                meta["preview"] = text[:300]
+                        except Exception as e:
+                            meta["preview"] = f"(DOCX не прочитался: {e})"
                     elif ext in ("txt", "md", "py", "js", "json", "html",
                                  "css", "csv", "log", "ini", "cfg", "toml",
                                  "yaml", "yml", "xml", "sql", "sh", "bat"):
@@ -1418,7 +715,151 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                             meta["preview"] = text[:300]
                         except Exception as e:
                             meta["preview"] = f"(PDF не прочитался: {e})"
+                    elif ext == "docx":
+                        try:
+                            text = nettext.extract_docx(dest.read_bytes())
+                            if text:
+                                tp = dest.with_suffix(".extract.txt")
+                                tp.write_text(text, "utf-8")
+                                meta["text_path"] = str(tp)
+                                meta["preview"] = text[:300]
+                        except Exception as e:
+                            meta["preview"] = f"(DOCX не прочитался: {e})"
                     return self._json(meta)
+
+                if path == "/api/pick-folder":
+                    # нативный диалог «Выбор папки» (владелец — окно Raven)
+                    body = self._body()
+                    if body.get("dry"):
+                        return self._json({"ok": True, "dry": True})
+                    try:
+                        from folderpick import pick_folder
+                        picked = pick_folder()
+                    except Exception as e:
+                        return self._json(
+                            {"ok": False, "error": str(e)[:120]}, 500)
+                    if picked:
+                        return self._json({"ok": True, "path": picked})
+                    return self._json({"ok": False, "cancelled": True})
+
+                if path == "/api/db_check":
+                    res = store.db_check()
+                    return self._json(res)
+
+                if path == "/api/missions":
+                    body = self._body()
+                    try:
+                        m = store.missions_add(str(body.get("text", "")),
+                                               str(body.get("time", "")),
+                                               str(body.get("days", "daily")))
+                    except ValueError as e:
+                        return self._json({"error": str(e)}, 400)
+                    return self._json({"mission": m})
+
+                if path == "/api/missions/delete":
+                    body = self._body()
+                    try:
+                        store.missions_delete(int(body.get("id")))
+                    except (TypeError, ValueError):
+                        return self._json({"error": "нужен числовой id"}, 400)
+                    return self._json({"ok": True})
+
+                if path == "/api/missions/toggle":
+                    body = self._body()
+                    try:
+                        store.missions_set_enabled(int(body.get("id")),
+                                                   bool(body.get("enabled")))
+                    except (TypeError, ValueError):
+                        return self._json({"error": "нужен числовой id"}, 400)
+                    return self._json({"ok": True})
+
+                if path == "/api/save-file":
+                    # «Сохранить как…» для сгенерированного: источник только
+                    # из наших каталогов (артефакты/скриншоты/вложения),
+                    # назначение выбирает владелец нативным диалогом
+                    body = self._body()
+                    src_url = str(body.get("url") or "")
+                    dest = Path(str(body.get("dir") or "")).expanduser()
+                    name = body.get("name") or ""
+                    roots = [artifacts_root.resolve(),
+                             (artifacts_root.parent / "screenshots").resolve(),
+                             Path(services["attachments"]).resolve()]
+                    # разбор по типу URL: artifact/<cid>/<name>, screenshots/<name>
+                    if src_url.startswith("/api/artifact/"):
+                        parts = src_url.split("/")
+                        p = (artifacts_root / parts[3]
+                             / urllib.parse.unquote("/".join(parts[4:]))).resolve()
+                    elif src_url.startswith("/api/screenshots/"):
+                        p = (artifacts_root.parent / "screenshots"
+                             / urllib.parse.unquote(
+                                 src_url.rsplit("/", 1)[1])).resolve()
+                    else:
+                        return self._json({"error": "неизвестный источник"}, 400)
+                    if not p.exists() or not p.is_file():
+                        return self._json({"error": "файл не найден"}, 404)
+                    allowed = False
+                    for root in roots:
+                        try:
+                            if os.path.commonpath([str(p), str(root)]) == str(root):
+                                allowed = True
+                                break
+                        except ValueError:
+                            continue
+                    if not allowed:
+                        return self._json({"error": "forbidden"}, 403)
+                    if not dest.is_dir():
+                        return self._json({"error": "папка не найдена"}, 400)
+                    base = re.sub(r'[\\/:*?"<>|]+', " ",
+                                  (name or p.name)).strip() or p.name
+                    if not base.lower().endswith(p.suffix.lower()):
+                        base += p.suffix
+                    out = dest / base
+                    n = 2
+                    while out.exists():
+                        out = dest / (out.stem + f" ({n})" + out.suffix)
+                        n += 1
+                    import shutil as _shutil
+                    _shutil.copy2(p, out)
+                    bump_stat(store, "saves")
+                    return self._json({"ok": True, "path": str(out)})
+
+                if path == "/api/skills/import":
+                    # импорт скиллов ZCode: папка с плагинами, внутри каждой —
+                    # SKILL.md (frontmatter name/description + инструкция)
+                    body = self._body()
+                    root_p = Path(str(body.get("path") or "")).expanduser()
+                    if not root_p.is_dir():
+                        return self._json({"error": "папка не найдена"}, 400)
+                    added, skipped = 0, 0
+                    for sk in root_p.rglob("SKILL.md"):
+                        try:
+                            raw = sk.read_text("utf-8", "ignore")
+                        except OSError:
+                            continue
+                        name, desc = sk.parent.name, ""
+                        m_name = re.search(r"^name:\s*(.+)$", raw, re.M)
+                        m_desc = re.search(r"^description:\s*(.+)$", raw, re.M)
+                        if m_name:
+                            name = m_name.group(1).strip()
+                        if m_desc:
+                            desc = m_desc.group(1).strip()
+                        body_md = re.sub(
+                            r"^---[\s\S]*?---" + chr(10) + "?", "", raw).strip()
+                        nl = chr(10)
+                        doc = ("# Скилл: " + name + nl + nl + desc
+                               + nl + nl + body_md[:20_000])
+                        if knowledge.add_document("скилл: " + name[:60], doc):
+                            added += 1
+                        else:
+                            skipped += 1
+                    return self._json({"ok": True, "added": added,
+                                       "skipped": skipped})
+
+                if path == "/api/messages/delete":
+                    # удаление одиночного сообщения (ПКМ в ленте)
+                    n = store.delete_message(
+                        str(self._body().get("id") or ""))
+                    return self._json({"ok": True, "deleted": n})
 
                 if path == "/api/project":
                     body = self._body()
@@ -1532,7 +973,8 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                                 key, settings.get("cloud_model") or "anthropic/claude-3.5-haiku",
                                 settings.get("temperature", 0.7), settings.get("top_p", 0.95),
                                 settings.get("n_predict", 2048),
-                                lambda d, k: None, threading.Event(), tools=None)
+                                lambda d, k: None, threading.Event(), tools=None,
+                                base_url=(settings.get("cloud_base_url") or "").strip())
                             cloud_text = res_c["content"]
                         except Exception as e:
                             cloud_text = f"ошибка облака: {e}"
@@ -1544,7 +986,122 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                         urllib.parse.urlparse(self.path).query).get("q", [""])[0].strip()
                     if len(q) < 3:
                         return self._json({"results": []})
-                    return self._json({"results": store.search_messages(f"%{q}%", limit=25)})
+                    return self._json({"results": store.search_messages(q, limit=25)})
+                if path == "/api/srs/quiz":
+                    """SRS-повторения: вопрос по документу, срок которого подошёл."""
+                    if knowledge is None:
+                        return self._json({"error": "знания недоступны"}, 503)
+                    stats = store.srs_stats()
+                    due = store.srs_due(limit=1)
+                    if not due:
+                        return self._json({"done": True, **stats})
+                    card = due[0]
+                    doc_id = card["doc_id"]
+                    doc_text = knowledge.doc_text(doc_id)[:3000]
+                    if not doc_text.strip():
+                        # документ удалён/пуст — карточка самоочищается,
+                        # показываем следующую (или «всё повторено»)
+                        store.srs_delete(card["id"])
+                        return self._json({"done": True, **store.srs_stats()})
+                    question = ""
+                    if llama.state == "ready":
+                        try:
+                            question = (llama.chat_once([
+                                {"role": "system", "content":
+                                    "По тексту документа придумай ОДИН короткий "
+                                    "вопрос для повторения (проверяет понимание "
+                                    "главного в этом документе). Только вопрос, "
+                                    "без ответа и вступлений, на русском."},
+                                {"role": "user", "content": doc_text},
+                            ], max_tokens=80, temperature=0.5) or "").strip()
+                        except Exception:
+                            question = ""
+                    if not question:
+                        question = "Что вы запомнили из документа «" + card["doc_name"] + "»?"
+                    return self._json({"done": False, **stats, "card": card,
+                                       "question": question})
+
+                if path == "/api/srs/answer":
+                    body = self._body()
+                    good = body.get("quality") == "good"
+                    res = store.srs_grade(int(body.get("card_id") or 0), good)
+                    if res is None:
+                        return self._json({"error": "нет такой карточки"}, 404)
+                    stats = store.srs_stats()
+                    return self._json({"ok": True, **res, **stats})
+
+                if path == "/api/srs/enroll":
+                    """Создать карточки повторения для всех документов знаний."""
+                    enrolled = 0
+                    for doc in knowledge.list_documents():
+                        store.srs_upsert(doc["id"], doc["name"])
+                        enrolled += 1
+                    return self._json({"enrolled": enrolled,
+                                       **store.srs_stats()})
+
+                if path == "/api/perspectives":
+                    # «спор персонажей» (ИДЕИ_СВЕЖИЕ п.7): как A/B — действие из
+                    # меню, не режим генерации; латентность не мешает чату
+                    body = self._body()
+                    content = (body.get("content") or "").strip()
+                    if not content:
+                        return self._json({"error": "пусто"}, 400)
+                    if llama.state != "ready":
+                        return self._json({"error": "мозг не готов"}, 503)
+                    views = [
+                        ("Оптимист",
+                         "Ты — оптимист в споре трёх точек зрения. Выпиши самые "
+                         "сильные возможности и аргументы «за» по вопросу "
+                         "владельца. Конкретно, 4-6 предложений."),
+                        ("Скептик",
+                         "Ты — скептик в споре трёх точек зрения. Выпиши главные "
+                         "риски, скрытые издержки и слабые места. Без воды, "
+                         "4-6 предложений."),
+                        ("Прагматик",
+                         "Ты — прагматик в споре трёх точек зрения. Дай "
+                         "практический план: что делать по шагам, с чего начать "
+                         "сегодня. 4-6 предложений."),
+                    ]
+                    self._slot_owner = threading.get_ident()
+                    got, why = slot_acquire(state, "perspectives", lambda ev: None,
+                                            owner=self._slot_owner,
+                                            wait_s=PLATFORM_WAIT_S)
+                    if not got:
+                        return self._json({"error": "Raven занят: " + why}, 503)
+                    gathered = []
+                    try:
+                        for name, persona in views:
+                            try:
+                                text = llama.chat_once([
+                                    {"role": "system", "content": persona},
+                                    {"role": "user", "content": content[:2000]},
+                                ], max_tokens=400, temperature=0.6)
+                            except Exception:
+                                text = ""
+                            gathered.append((name, (text or "").strip()))
+                        synthesis_input = chr(10) * 2 + chr(10).join(
+                            f"{n}: {t}" for n, t in gathered if t)
+                        try:
+                            final = llama.chat_once([
+                                {"role": "system", "content":
+                                    "Ты — синтезатор спора трёх точек зрения "
+                                    "(оптимист, скептик, прагматик). Сведи их в "
+                                    "сбалансированный ответ владельцу: что учесть "
+                                    "и как решить. 6-10 предложений."},
+                                {"role": "user", "content":
+                                    content[:2000] + chr(10) * 2
+                                    + "Точки зрения:" + chr(10) + synthesis_input},
+                            ], max_tokens=600, temperature=0.4)
+                        except Exception:
+                            final = ""
+                    finally:
+                        slot_release(state, getattr(self, "_slot_owner", None))
+                    final = (final or "").strip() or "(синтез не удался)"
+                    md = chr(10) * 2 + chr(10).join(
+                        f"**{n}:** {t or '(без ответа)'}" for n, t in gathered)
+                    md = "⚖ **Три точки зрения**" + md + chr(10) * 2 + "---" + chr(10) * 2 + final
+                    return self._json({"text": md})
+
                 if path == "/api/capture":
                     body = self._body()
                     text = (body.get("text") or "").strip()
@@ -1565,15 +1122,12 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 if path == "/api/notifications":
                     since = float(urllib.parse.parse_qs(
                         urllib.parse.urlparse(self.path).query).get("since", ["0"])[0])
-                    for r in store.reminders_due():
-                        store.reminders_mark_fired(
-                            r["id"],
-                            next_at=time.time() + 86400 if r["every"] == "daily" else None)
-                        state["notifications"].append(
-                            {"id": "n" + str(time.time()), "title": "Напоминание",
-                             "text": r["text"], "ts": time.time()})
-                    return self._json({"notifications": [
-                        n for n in state["notifications"] if n["ts"] > since]})
+                    collect_due_reminders(store, state)
+                    kept = [n for n in state["notifications"] if n["ts"] > since]
+                    # очередь не чистилась никогда — за месяцы работы росла;
+                    # UI давно всё показал, хвост не нужен
+                    del state["notifications"][:-200]
+                    return self._json({"notifications": kept})
                 if path == "/api/profile":
                     xp = int(store.get_meta("xp", "0"))
                     return self._json({"xp": xp, "rank": rank_of(xp),
@@ -1648,6 +1202,13 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     store.set_conv_folder(path.split("/")[3],
                                           self._body().get("folder") or "general")
                     return self._json({"ok": True})
+                if path.startswith("/api/conversations/") and path.endswith("/rename"):
+                    cid_r = path.split("/")[3]
+                    title = str(self._body().get("title") or "").strip()[:120]
+                    if not title:
+                        return self._json({"error": "пустое название"}, 400)
+                    store.rename_conversation(cid_r, title)
+                    return self._json({"ok": True, "title": title})
                 if path.startswith("/api/conversations/") and path.endswith("/truncate"):
                     cid_f = path.split("/")[3]
                     return self.route_truncate(cid_f, self._body().get("after_id"))
@@ -1735,6 +1296,18 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                         return self._json({"error": "id должен быть числом"}, 400)
                     store.reminders_delete(rid)
                     return self._json({"ok": True})
+                if path.startswith("/api/v14/pairs/"):
+                    raw = path.rsplit("/", 1)[1]
+                    try:
+                        idx = int(raw)
+                    except ValueError:
+                        return self._json({"error": "id должен быть числом"}, 400)
+                    pairs = state.get("v14_pairs", [])
+                    if not (0 <= idx < len(pairs)):
+                        return self._json({"error": "нет такой пары"}, 404)
+                    removed = pairs.pop(idx)
+                    return self._json({"ok": True,
+                                       "removed": removed["messages"][1]["content"][:60]})
             except BrokenPipeError:
                 pass
             except Exception as e:
@@ -1742,11 +1315,54 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 return self._json({"error": str(e)}, 500)
             return self._json({"error": "not found"}, 404)
 
+        # ---------- выбор папки ----------
+        def route_fs_list(self):
+            """Встроенный браузер папок: список под-папок + быстрые ссылки."""
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            raw = (qs.get("path") or [""])[0].strip()
+            if not raw:
+                from folderpick import drive_roots, shell_folders
+                sf = shell_folders()
+                quick = []
+                for key, name in (("desktop", "Рабочий стол"),
+                                  ("docs", "Документы"),
+                                  ("downloads", "Загрузки")):
+                    p = sf.get(key)
+                    if p and os.path.isdir(p):
+                        quick.append({"name": name, "path": p})
+                home = str(Path.home())
+                if os.path.isdir(home):
+                    quick.append({"name": "Домой", "path": home})
+                return self._json({
+                    "path": "", "parent": None, "quick": quick,
+                    "dirs": [{"name": d, "path": d} for d in drive_roots()]})
+            pp = Path(raw).expanduser()
+            if not pp.is_dir():
+                return self._json({"error": "папка не найдена"}, 400)
+            pp = Path(os.path.realpath(str(pp)))
+            dirs = []
+            try:
+                for it in sorted(pp.iterdir(), key=lambda x: x.name.lower()):
+                    try:
+                        if it.is_dir():
+                            dirs.append({"name": it.name, "path": str(it)})
+                    except OSError:
+                        continue
+                    if len(dirs) >= 300:
+                        break
+            except OSError as e:
+                return self._json({"error": f"не читается: {e}"}, 400)
+            parent = str(pp.parent) if pp.parent != pp else None
+            return self._json({"path": str(pp), "parent": parent,
+                               "dirs": dirs, "quick": []})
+
         # ---------- знания ----------
         def route_knowledge_upload(self):
             n = int(self.headers.get("Content-Length") or 0)
             if n <= 0:
                 return self._json({"error": "нет файла"}, 400)
+            if n > 60_000_000:
+                return self._json({"error": "файл больше 60 МБ"}, 400)
             raw = self.rfile.read(n)
             name = urllib.parse.unquote(self.headers.get("X-Filename") or "документ.txt")
             name = re.sub(r'[\\/:*?"<>|]+', "-", name)[:80] or "документ.txt"
@@ -1760,6 +1376,26 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     from pypdf import PdfReader
                     reader = PdfReader(BytesIO(raw))
                     text = chr(10).join((pg.extract_text() or "") for pg in reader.pages)
+                    if ocr is not None and len(text.strip()) < 200:
+                        # скан: текстового слоя нет — глаза вместо pypdf
+                        tmp_pdf = artifacts_root.parent / "ocr_tmp.pdf"
+                        tmp_pdf.write_bytes(raw)
+                        try:
+                            ocr_text = ocr.pdf_text(tmp_pdf)
+                        finally:
+                            try:
+                                tmp_pdf.unlink(missing_ok=True)
+                            except OSError:
+                                pass
+                        if ocr_text:
+                            text = (text + "\n\n" if text.strip() else "") + ocr_text
+                    if not text.strip():
+                        return self._json(
+                            {"error": "в PDF нет текстового слоя (скан), а OCR "
+                                      "Windows недоступен — добавьте языковой "
+                                      "пакет в системе"}, 400)
+                elif ext == "docx":
+                    text = nettext.extract_docx(raw)
                 elif ext == "zip":
                     import io as _io
                     import zipfile
@@ -1805,6 +1441,10 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                             kind = "html"
                         elif ext == ".mmd":
                             kind = "mermaid"
+                        elif ext in (".wav", ".mp3", ".ogg", ".flac"):
+                            kind = "audio"
+                        elif ext in (".glb", ".gltf"):
+                            kind = "glb"
                         elif ext == ".json" and p.stem.startswith("chart"):
                             kind = "chart"
                         elif ext == ".js" and p.stem.startswith("scene"):
@@ -1837,6 +1477,14 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 ctype = "image/" + n.rsplit(".", 1)[1].replace("jpg", "jpeg")
             elif n.endswith(".html"):
                 ctype = "text/html; charset=utf-8"
+            elif n.endswith(".wav"):
+                ctype = "audio/wav"
+            elif n.endswith((".glb", ".gltf")):
+                ctype = "model/gltf-binary"
+            elif n.endswith(".mp3"):
+                ctype = "audio/mpeg"
+            elif n.endswith(".ogg"):
+                ctype = "audio/ogg"
             extra = {"Content-Disposition": _content_disposition(name.encode("ascii", "ignore").decode() or "artifact" + (p.suffix or ""), name)} \
                 if n.endswith((".html", ".svg", ".css")) else {}
             return self._send(200, p.read_bytes(), ctype, extra)
@@ -1877,13 +1525,56 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 return re.sub(r"⟦art:([^\]⟧]+)⟧", _sub, text)
 
             stamp = time.strftime("%d.%m.%Y %H:%M")
-            if fmt == "json":
+            if fmt == "html":
+                import base64
+                import html as _h
+                # IMAGE-строки → base64-встраивание: экспорт самодостаточен
+                def _render(text):
+                    tokens = []
+                    def _stash(mm):
+                        tokens.append(mm.group(1))
+                        return "\uE000IMG" + str(len(tokens) - 1) + "\uE000"
+                    text = re.sub(r"IMAGE: (/api/screenshots/[\w.]+\.png)",
+                                  _stash, text)
+                    text = _h.escape(text)
+                    for i, name in enumerate(tokens):
+                        p_ = shots_dir / name
+                        if p_.is_file():
+                            b64 = base64.b64encode(p_.read_bytes()).decode()
+                            text = text.replace(
+                                "\uE000IMG" + str(i) + "\uE000",
+                                '<img src="data:image/png;base64,' + b64 + '">')
+                        else:
+                            text = text.replace("\uE000IMG" + str(i) + "\uE000",
+                                                _h.escape(name))
+                    return text
+                parts = ["<!doctype html><html><head><meta charset=\"utf-8\">",
+                         "<title>" + _h.escape(title) + "</title><style>",
+                         "body{background:#0f1216;color:#e9e6df;"
+                         "font:15px/1.55 'Segoe UI',sans-serif;max-width:820px;"
+                         "margin:24px auto;padding:0 16px}",
+                         ".who{color:#ff7a1c;font-weight:600;margin:18px 0 4px}",
+                         "pre{white-space:pre-wrap;background:#14181f;"
+                         "border:1px solid #262d38;border-radius:8px;padding:10px}",
+                         "code{background:#14181f;border-radius:4px;padding:1px 5px}",
+                         "img{max-width:100%;border-radius:10px}",
+                         ".meta{color:#8b93a1;font-size:12px}</style></head><body>",
+                         "<h1>" + _h.escape(title) + "</h1>",
+                         "<p class=meta>Экспорт из Raven · " + stamp + "</p>"]
+                for m in msgs:
+                    who = "Я" if m["role"] == "user" else "I.R."
+                    parts.append("<div class=who>" + who + "</div>")
+                    parts.append("<div>" + _render(expand(m["content"]))
+                                 + "</div>")
+                parts.append("</body></html>")
+                body = chr(10).join(parts).encode("utf-8")
+                ctype = "text/html; charset=utf-8"
+            elif fmt == "json":
                 payload = {
                     "title": title, "exported": stamp,
                     "messages": [{**m, "content": expand(m["content"])} for m in msgs],
                 }
                 body = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
-                fname = f"raven-{cid}.json"
                 ctype = "application/json; charset=utf-8"
             else:
                 lines = [f"# {title}", f"*Экспорт из Raven · {stamp}*", ""]
@@ -1891,10 +1582,12 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     who = "Я (пользователь)" if m["role"] == "user" else "I.R."
                     lines += [f"**{who}:**", "", expand(m["content"]), ""]
                 body = "\n".join(lines).encode("utf-8")
-                fname = f"raven-{cid}.md"
                 ctype = "text/markdown; charset=utf-8"
             safe = re.sub(r'[\\/:*?"<>|]+', "-", title)[:40] or cid
-            ext = ".json" if fmt == "json" else ".md"
+            ext = {".json": ".json", ".html": ".html"}.get(
+                fmt, ".md") if False else (
+                ".json" if fmt == "json" else
+                ".html" if fmt == "html" else ".md")
             return self._send(200, body, ctype, {
                 "Content-Disposition": _content_disposition(
                     f"raven-{cid[:8]}{ext}", f"{safe}{ext}"),
@@ -1902,33 +1595,9 @@ def make_handler(ui_dir: Path, store, llama, state, services):
 
         # ---------- бэкап всего ----------
         def route_backup(self):
-            import io
-            import zipfile
-            buf = io.BytesIO()
-            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-                tmp_db = artifacts_root.parent / "backup_tmp.db"
-                store.backup_to(tmp_db)
-                z.write(tmp_db, "raven.db")
-                tmp_db.unlink(missing_ok=True)
-                if store.settings_path.exists():
-                    z.write(store.settings_path, "settings.json")
-                n_art = 0
-                for p in artifacts_root.rglob("*"):
-                    if p.is_file():
-                        z.write(p, "artifacts/" + str(p.relative_to(artifacts_root)))
-                        n_art += 1
-                # манифест: «что это за бэкап» видно до разворачивания, а
-                # восстановление может проверить, что ему принесли базу Raven,
-                # а не попавшийся рядом .db
-                z.writestr("manifest.json", json.dumps({
-                    "app": APP_NAME,
-                    "version": state["version"],
-                    "created": time.strftime("%Y-%m-%d %H:%M:%S"),
-                    "counts": store.counts(),
-                    "artifacts": n_art,
-                }, ensure_ascii=False))
+            body = build_backup_bytes(store, artifacts_root, state)
             stamp = time.strftime("%Y%m%d_%H%M")
-            return self._send(200, buf.getvalue(), "application/zip", {
+            return self._send(200, body, "application/zip", {
                 "Content-Disposition": _content_disposition(
                     f"raven-backup-{stamp}.zip", f"Бэкап Raven {stamp}.zip"),
             })
@@ -2032,6 +1701,10 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                         dst.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(p, dst)
                         arts += 1
+                for extra in ("tools_audit.jsonl", "capture.md"):
+                    src_extra = stage / extra
+                    if src_extra.is_file():
+                        shutil.copy2(src_extra, artifacts_root.parent / extra)
 
                 log.info("восстановление из бэкапа готово: снимок в %s, "
                          "артефактов %s", safe.name, arts)
@@ -2061,7 +1734,23 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 return self._json({"error": f"не JSON: {e}"}, 400)
             source, convs, facts = importer.parse_any(data)
             if source == "unknown":
-                return self._json({"error": "формат не распознан (жду ChatGPT/Claude/RAVEN OS)"}, 400)
+                tg = importer.parse_telegram(data)
+                if tg:
+                    source, convs = "telegram", tg
+                    facts = []
+            if source == "unknown":
+                docs = importer.parse_bookmarks(data)
+                if docs:
+                    # формат распознан: даже 0 новых документов — честный ответ,
+                    # а не «формат не распознан» (повторный импорт — норма)
+                    added = 0
+                    for d in docs:
+                        if knowledge.find_document(d["name"]) is None:
+                            knowledge.add_document(d["name"], d["markdown"])
+                            added += 1
+                    return self._json({"source": "bookmarks",
+                                       "documents": added})
+                return self._json({"error": "формат не распознан (жду ChatGPT/Claude/RAVEN OS/закладки Chrome)"}, 400)
             if source == "ravenos":
                 added = 0
                 existing = {m["content"] for m in store.list_memories(200)}
@@ -2092,6 +1781,7 @@ def make_handler(ui_dir: Path, store, llama, state, services):
             title = next((c["title"] for c in store.list_conversations()
                           if c["id"] == cid), "Диалог")
             conv = store.create_conversation("⑂ " + title[:40])
+            store.set_conv_parent(conv["id"], cid)
             # сравнение timestamp'ов с поправкой в 0.0001 теряло соседа с тем же
             # created_at: ветвь обрывалась на середине пары вопрос-ответ
             for m in store.messages_upto(cid, message_id):
@@ -2116,6 +1806,9 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     "type": "server_error"}}, 503)
 
             settings = store.load_settings()
+            # thinking-чип в композере: override настроек на это сообщение
+            if body.get("thinking") is not None:
+                settings["thinking"] = bool(body["thinking"])
             last_user = ""
             for m in reversed(msgs):
                 if m.get("role") == "user":
@@ -2147,6 +1840,15 @@ def make_handler(ui_dir: Path, store, llama, state, services):
             omsg = {"id": "chatcmpl-raven-" + uuid.uuid4().hex[:8],
                     "created": int(time.time()),
                     "model": body.get("model") or "raven-ir"}
+            # prompt_tokens считаем честно (системный промпт входит): раньше
+            # отдавали ноль, и любой учёт у клиентов платформы врал
+            count = _ctx_counter(llama)
+            prompt_tokens = 0
+            for m in messages:
+                content_str = m.get("content") or ""
+                if isinstance(content_str, str) and content_str:
+                    c = count(content_str)
+                    prompt_tokens += c if c is not None                         else max(1, len(content_str) // 2)
             stream = bool(body.get("stream"))
             cancel = threading.Event()
             ntok = 0
@@ -2206,9 +1908,9 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 "choices": [{"index": 0,
                              "message": {"role": "assistant", "content": text},
                              "finish_reason": "stop"}],
-                "usage": {"prompt_tokens": 0,
+                "usage": {"prompt_tokens": prompt_tokens,
                           "completion_tokens": ntok,
-                          "total_tokens": ntok},
+                          "total_tokens": prompt_tokens + ntok},
             }, extra={"Access-Control-Allow-Origin": "*"})
 
         def route_status(self):
@@ -2243,6 +1945,15 @@ def make_handler(ui_dir: Path, store, llama, state, services):
             except Exception:
                 ram_load = -1
             xp = int(store.get_meta("xp", "0"))
+            # ссылки для телефона: только при включённом режиме и с ключом;
+            # /api/status отдаётся и на удалённые запросы (они и так с ключом)
+            s_lan = store.load_settings()
+            lkey = (s_lan.get("lan_key") or "").strip()
+            lan_urls = []
+            if s_lan.get("lan_enabled") and lkey:
+                lan_port = self.server.server_address[1]
+                for ip in sorted(state.get("lan_ips") or []):
+                    lan_urls.append(f"http://{ip}:{lan_port}/?key={lkey}")
             return self._json({
                 "app": APP_NAME,
                 "brain": BRAIN_NAME,
@@ -2266,6 +1977,8 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 "generating": state["generating"],
                 "queue": gen_queue_info(state),
                 "tasks": tasks.snapshot(),
+                "lan": {"enabled": bool(s_lan.get("lan_enabled")),
+                        "urls": lan_urls},
             })
 
         def route_save_settings(self):
@@ -2274,6 +1987,22 @@ def make_handler(ui_dir: Path, store, llama, state, services):
             if body.get("regenerate_platform_key"):
                 body = dict(body)
                 body["platform_key"] = secrets.token_urlsafe(24)
+            if body.get("regenerate_lan_key"):
+                body = dict(body)
+                body["lan_key"] = secrets.token_urlsafe(16)
+            # при включении LAN без ключа — сгенерировать сразу: без него
+            # режим бессмыслен (чужие адреса всё равно отвергнутся)
+            if body.get("lan_enabled") and not (old.get("lan_key") or "").strip() \
+                    and not (body.get("lan_key") or "").strip():
+                body = dict(body)
+                body["lan_key"] = secrets.token_urlsafe(16)
+            # секретные ключи приходят с UI замаскированными («••••1234»):
+            # такое значение — «оставить как есть», а не новый ключ, иначе
+            # сохранение настроек затирало бы реальный секрет маской
+            body = {k: v for k, v in body.items()
+                    if not (k in ("openrouter_key", "platform_key", "tg_token",
+                                  "lan_key")
+                            and isinstance(v, str) and "••••" in v)}
             new = store.save_settings(body)
             need_restart = (
                 old.get("n_ctx") != new.get("n_ctx")
@@ -2281,9 +2010,18 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 or old.get("model_path") != new.get("model_path")
             )
             tg_service.apply()
-            apply_mcp()
+            # MCP: переприменяем только при реальном изменении конфига и в
+            # фоне — спавн серверов занимает секунды и вешал каждый POST
+            # /api/settings (добавление папки в сайдбаре ждало 25-75 с)
+            if (old.get("mcp_servers") or "") != (new.get("mcp_servers") or ""):
+                tasks.spawn("перезапуск MCP-серверов", apply_mcp)
             if need_restart and llama.state != "starting":
                 tasks.spawn("перезапуск мозга", llama.restart_async, new)
+            # LAN-режим меняет адрес слушателя: сокет перепривязывается
+            # на лету, Raven не нужно перезапускать
+            lan_applied = bool(old.get("lan_enabled")) != bool(new.get("lan_enabled"))
+            if lan_applied and callable(state.get("rebind_http")):
+                tasks.spawn("привязка к сети", state["rebind_http"])
             # автозапуск с Windows
             if "autostart" in body:
                 exe = Path(sys.executable) if getattr(sys, "frozen", False) \
@@ -2300,7 +2038,14 @@ def make_handler(ui_dir: Path, store, llama, state, services):
             out["has_cloud_key"] = bool(key)
             pkey = (out.get("platform_key") or "").strip()
             out["platform_key"] = ("••••" + pkey[-4:]) if pkey else ""
-            return self._json({"settings": out, "restarting": need_restart})
+            tkey = (out.get("tg_token") or "").strip()
+            out["tg_token"] = ("••••" + tkey[-4:]) if tkey else ""
+            out["has_tg_token"] = bool(tkey)
+            lkey = (out.get("lan_key") or "").strip()
+            out["lan_key"] = ("••••" + lkey[-4:]) if lkey else ""
+            out["has_lan_key"] = bool(lkey)
+            return self._json({"settings": out, "restarting": need_restart,
+                               "lan_applied": lan_applied})
 
         def _register_approval(self, call_id):
             ev = threading.Event()
@@ -2334,6 +2079,7 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     settings.get("temperature", 0.7), settings.get("top_p", 0.95),
                     settings.get("n_predict", 2048), on_token, cancel_event,
                     tools=tools,
+                    base_url=(settings.get("cloud_base_url") or "").strip(),
                 )
             if llama.state != "ready":
                 raise RuntimeError(f"Модель не готова ({llama.state}): {llama.detail}")
@@ -2363,6 +2109,10 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                                             "дождитесь ответа"}, 409)
 
             settings = store.load_settings()
+            # thinking-чип в композере: override настроек/«auto» на это
+            # сообщение (true/false сильнее)
+            if body.get("thinking") is not None:
+                settings["thinking"] = bool(body["thinking"])
             # история нужна ДО решения о глубине мышления: до правки ниже
             # строки читались на line-1, где history ещё не была присвоена
             history = store.get_messages(cid)
@@ -2387,7 +2137,12 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                                 "created_at": time.time()}
                     history = history + [user_msg]
                 else:
-                    user_msg = store.add_message(cid, "user", content)
+                    try:
+                        user_msg = store.add_message(cid, "user", content)
+                    except sqlite3.IntegrityError:
+                        # диалог удалили между запросом и записью —
+                        # честно отдаём 410 вместо ⚠ FK-тоста
+                        return self._json({"error": "диалог был удалён"}, 410)
                     history = store.get_messages(cid)
                     if len([m for m in history if m["role"] == "user"]) == 1:
                         title = content.replace("\n", " ")[:48].strip() or "Новый диалог"
@@ -2427,8 +2182,11 @@ def make_handler(ui_dir: Path, store, llama, state, services):
             # подсчёта — расчёт был оптимистичным, и первым обрезалось начало
             # диалога, причём молча.
             count = _ctx_counter(llama)
+            sections = {}
             system_text = build_system_prompt(settings, store,
-                                              query=content, knowledge=knowledge)
+                                              query=content, knowledge=knowledge,
+                                              bump=True, sections=sections)
+            sec_tokens = {k: count(v) for k, v in sections.items()}
 
             # знания: подмешиваем релевантные фрагменты к вопросу
             knowledge_used = 0
@@ -2446,6 +2204,32 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 except Exception:
                     pass
 
+            # «мы это обсуждали»: похожие вопросы из ДРУГИХ диалогов —
+            # мягкая подсказка модели (полный текст ей не нужен, только
+            # указание, где лежит тема)
+            recall_note = ""
+            if settings.get("recall_similar", True) and content                     and len(content.strip()) >= 8:
+                try:
+                    seen_convs = set()
+                    recall_rows = []
+                    for h in store.search_messages(content, limit=6):
+                        if h["conversation_id"] == cid or h["role"] != "user":
+                            continue
+                        if h["conversation_id"] in seen_convs:
+                            continue
+                        seen_convs.add(h["conversation_id"])
+                        recall_rows.append(
+                            "- «" + h["snippet"][:120] + "» — диалог «"
+                            + h["title"] + "»")
+                        if len(recall_rows) >= 3:
+                            break
+                    if recall_rows:
+                        recall_note = ("Похожие вопросы уже звучали в прошлых "
+                                       "диалогах (владелец может спросить «мы это "
+                                       "обсуждали?» — тогда загляни туда):\n" + "\n".join(recall_rows))
+                except Exception:
+                    recall_note = ""
+
             tools = None
             if settings.get("agent_tools", True):
                 tools = (list(tools_def.TOOLS_SCHEMA) + mcp.get_tools_schema()
@@ -2453,6 +2237,11 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 if not settings.get("hands_enabled", True):
                     tools = [t for t in tools
                              if not t["function"]["name"].startswith("screen_")]
+                if sd is None or not getattr(sd, "ok", False):
+                    # нет генератора — нет инструмента: иначе модель зовёт его,
+                    # получает ошибку и всё равно рапортует «картинка готова»
+                    tools = [t for t in tools
+                             if t["function"]["name"] != "generate_image"]
 
             n_ctx = int(settings.get("n_ctx", 8192))
             reserve = int(settings.get("n_predict", 2048)) + 512
@@ -2518,13 +2307,27 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     "[ctx] tokens: total=%s budget=%s hist=%s picked=%s sys=%s "
                     "tools=%s summary_chars=%s", total, budget, len(history),
                     len(picked), sys_tokens, tools_tokens, len(summary_note))
-            messages = [{"role": "system", "content": system_text}]
+            # Шаблон Qwen3 допускает РОВНО ОДИН system-промпт на позиции 0:
+            # любой system после первого user/assistant даёт 500 "System
+            # message must be at the beginning". Все дополнения (сводка
+            # компакции, recall-подсказка) склеиваются в единый system.
+            # Служебный перенос строки (chr(10) — защита от автозамен)
+            _NL = chr(10)
+            # Шаблон Qwen3 допускает РОВНО ОДИН system-промпт на позиции 0:
+            # любой system после первого user/assistant даёт 500 "System
+            # message must be at the beginning". Все дополнения (сводка
+            # компакции, recall-подсказка) склеиваются в единый system.
+            sys_extra = []
             if summary_note:
-                messages.append({
-                    "role": "system",
-                    "content": "Сводка ранней части этого диалога (свежие сообщения "
-                               "идут ниже дословно):\n" + summary_note,
-                })
+                sys_extra.append(
+                    "Сводка ранней части этого диалога (свежие сообщения "
+                    "идут ниже дословно): " + _NL + summary_note)
+            if recall_note:
+                sys_extra.append(recall_note)
+            head_content = system_text
+            if sys_extra:
+                head_content = system_text + _NL + _NL + _NL.join(sys_extra)
+            messages = [{"role": "system", "content": head_content}]
             messages += [{"role": m["role"], "content": m["content"]} for m in picked
                          if m["role"] in ("user", "assistant")]
 
@@ -2540,14 +2343,22 @@ def make_handler(ui_dir: Path, store, llama, state, services):
             t0 = time.time()
             ntok = 0
             chunks = []
+            reason_chunks = []  # мысли I.R. — сохраняются в сообщение
+            t_reason0 = None    # когда пришли первые мысли
+            t_reason1 = None    # когда закончились
 
             client_gone = threading.Event()
 
             def on_token(delta, kind):
-                nonlocal ntok
+                nonlocal ntok, t_reason0, t_reason1
                 if kind == "content":
                     ntok += 1
                     chunks.append(delta)
+                else:
+                    if t_reason0 is None:
+                        t_reason0 = time.time()
+                    t_reason1 = time.time()
+                    reason_chunks.append(delta)
                 if client_gone.is_set():
                     return
                 try:
@@ -2560,10 +2371,26 @@ def make_handler(ui_dir: Path, store, llama, state, services):
             err = None
             text = ""
             stopped = False
+            trace = []  # след действий инструментов — живёт в сообщении
+            reflected = False  # флаг самопроверки (LLM-судья); живёт и при err
             try:
                 for _round in range(tools_def.MAX_ROUNDS):
-                    res = self._run_brain(messages, settings, tools, brain,
-                                          cloud_model, on_token, cancel_event)
+                    try:
+                        res = self._run_brain(messages, settings, tools,
+                                              brain, cloud_model, on_token,
+                                              cancel_event)
+                    except Exception:
+                        # «Облачная — авто»: облако недоступно (регион/сеть/
+                        # ключ) — тихо отвечает локальный I.R., если готов
+                        if brain == "cloud" and llama.state == "ready":
+                            self._sse({"type": "status",
+                                       "text": "облако недоступно — "
+                                               "отвечает локальный I.R."})
+                            res = self._run_brain(messages, settings, tools,
+                                                  "local", "", on_token,
+                                                  cancel_event)
+                        else:
+                            raise
                     if res["stopped"]:
                         stopped = True
                         text = res["content"]
@@ -2573,9 +2400,9 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                         # не должен быть угадываемым. Раньше это был "call_0",
                         # и внешний запрос мог подтвердить действие заранее,
                         # ещё до того, как пользователь увидел карточку.
-                        call_ids = [(tc["id"] or f"call{i}") + "-"
+                        call_ids = [(tc["id"] or f"call{idx}") + "-"
                                     + secrets.token_urlsafe(10)
-                                    for tc in res["tool_calls"]]
+                                    for idx, tc in enumerate(res["tool_calls"])]
                         messages.append({
                             "role": "assistant",
                             "content": res["content"] or None,
@@ -2613,6 +2440,7 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                                 allowed = self._wait_approval(call_id, cancel_event)
                                 self._sse({"type": "approval_done", "id": call_id,
                                            "allowed": allowed})
+                            _t_tool = time.time()
                             if allowed:
                                 settings["_extra_roots"] = [
                                     str(attachments_dir)]
@@ -2623,6 +2451,16 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                                     "settings": settings, "knowledge": knowledge,
                                     "vision": vision, "shots_dir": shots_dir,
                                     "sd": sd,
+                                    # создание документов кладёт файлы в
+                                    # артефакты беседы; site_watch сохраняет
+                                    # правила через общий store
+                                    "conv_art": artifacts_root / cid,
+                                    "_save_settings": store.save_settings,
+                                    "musicgen": services.get("musicgen"),
+                                    "triposr": services.get("triposr"),
+                                    "store": store,
+                                    "spawn_task": lambda name, fn: tasks.spawn(name, fn),
+                                    "notify": services.get("notify"),
                                 }
                                 if name.startswith("mcp_"):
                                     out = mcp.call(name, args)
@@ -2633,6 +2471,19 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                                 bump_stat(store, "tools")
                             else:
                                 out = "Пользователь отклонил это действие."
+                            audit_tool(artifacts_root.parent / "tools_audit.jsonl",
+                                       cid, name, args, perm, allowed, out)
+                            if out.startswith("Ошибка") and allowed:
+                                _fh = services.get("fire_hooks")
+                                if _fh:
+                                    try:
+                                        _fh("tool_error", name + ": "
+                                            + out[:120])
+                                    except Exception:
+                                        pass
+                            trace.append({"tool": name, "summary": summary,
+                                          "ok": not out.startswith("Ошибка"),
+                                          "sec": round(time.time() - _t_tool, 1)})
                             self._sse({"type": "tool", "phase": "result", "id": call_id,
                                        "tool": name, "summary": summary,
                                        "ok": not out.startswith("Ошибка"),
@@ -2644,6 +2495,91 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                         continue
                     text = res["content"]
                     break
+                # модель ушла в вызовы и не дала текста (раунды кончились на
+                # analyze_table и т.п.) — пустая реплика хуже явного итога:
+                # один финальный проход БЕЗ инструментов, только вывод
+                if not text.strip() and not stopped:
+                    try:
+                        self._sse({"type": "status", "text": "собираю итог…"})
+                        fin = self._run_brain(
+                            messages + [{"role": "system", "content":
+                                "Инструменты отработали. Дай пользователю "
+                                "финальный ответ по их результатам: коротко, "
+                                "текстом, БЕЗ новых вызовов инструментов. Если "
+                                "нужен артефакт (график/файл) — сырой блок ``` "
+                                "по протоколу артефактов."}],
+                            settings, None, brain, cloud_model,
+                            on_token, cancel_event)
+                        if (fin.get("content") or "").strip():
+                            text = fin["content"]
+                    except Exception:
+                        pass
+                if not text.strip() and not stopped:
+                    text = ("Инструменты отработали, но итог не собрался — "
+                            "нажми «Заново», и я пересоберу ответ.")
+                # «готово!» без блока — модель обещает несуществующий артефакт
+                # (скрин владельца: «картинка готова, уже появилась в чате»,
+                # а в чате ничего). Один исправительный проход в том же слоте:
+                # либо сырой блок по протоколу, либо честный отказ.
+                if (not err and not stopped and brain != "cloud"
+                        and llama.state == "ready"
+                        and re.search(r"вот\s+(твой|ваша|ваши|твоя)|"
+                                      r"готов[аоы]\b|появил|вставл|создал|держи",
+                                      text, re.IGNORECASE)
+                        and "```" not in text and "⟦art:" not in text):
+                    try:
+                        fixed = (llama.chat_once([
+                            {"role": "system", "content":
+                                "Твой предыдущий ответ ОБЕЩАЕТ результат "
+                                "(«готово», «появилась в чате»), но не содержит "
+                                "артефакта. Верни ИСПРАВЛЕННЫЙ ответ целиком: "
+                                "либо сырой блок ``` по протоколу артефактов "
+                                "(chart/melody/scene3d/svg:/file:), либо честное "
+                                "«не могу, потому что …». Без обещаний."},
+                            {"role": "user", "content":
+                                "Исправь свой ответ:\n" + text[:4000]},
+                        ], max_tokens=int(settings.get("n_predict", 2048)),
+                           temperature=0.4) or "").strip()
+                        # применяем либо блок, либо честный отказ без обещаний
+                        if fixed and fixed != text and (
+                                "```" in fixed
+                                or (len(fixed) > 40 and not re.search(
+                                    r"готов[аоы]\b|появил|вставл", fixed,
+                                    re.IGNORECASE))):
+                            text = fixed
+                    except Exception:
+                        pass
+                # LLM-судья (ИДЕИ_СВЕЖИЕ п.7): черновик уже показан стримом, здесь
+                # второй проход переписывает его целиком. Внутри try: слот ещё
+                # наш. Только локальный мозг (chat_once умеет только его),
+                # только без артефактов — протокол блоков судья легко ломает,
+                # и только для больших ответов.
+                reflected = False
+                if (settings.get("self_reflection") and not stopped and not err
+                        and brain != "cloud" and llama.state == "ready"
+                        and len(text.strip()) > 400 and chr(96) * 3 not in text):
+                    try:
+                        self._sse({"type": "status",
+                                   "text": "проверяю и переписываю ответ…"})
+                        revised = (llama.chat_once([
+                            {"role": "system", "content":
+                                "Ты — строгий редактор этого же ассистента. Ниже вопрос "
+                                "владельца и черновик ответа. Проверь факты, логику и "
+                                "полноту, убери воду. Верни УЛУЧШЕННЫЙ ответ ЦЕЛИКОМ, "
+                                "тем же языком и форматированием, без объяснений правок. "
+                                "Если черновик хорош — верни его почти без изменений."},
+                            {"role": "user", "content":
+                                "Вопрос: " + (content or "")[:2000]
+                                + chr(10) * 2 + "Черновик ответа:" + chr(10)
+                                + text[:6000]},
+                        ], max_tokens=int(settings.get("n_predict", 2048)),
+                           temperature=0.4) or "").strip()
+                        # пересокращённый вдвое «финал» — судья отмалчался: оставляем черновик
+                        if len(revised) > max(200, len(text) // 3):
+                            text = revised
+                            reflected = True
+                    except Exception:
+                        pass  # судья упал — показываем черновик как есть
             except Exception as e:
                 err = str(e)
             finally:
@@ -2651,7 +2587,9 @@ def make_handler(ui_dir: Path, store, llama, state, services):
 
             if err:
                 if text.strip() and not private_turn:
-                    store.add_message(cid, "assistant", text, stopped=True)
+                    store.add_message(cid, "assistant", text, stopped=True,
+                                      reasoning="".join(reason_chunks),
+                                      trace=json.dumps(trace, ensure_ascii=False))
                 self._sse({"type": "error", "message": err})
                 return
             elapsed = max(time.time() - t0, 0.001)
@@ -2677,8 +2615,62 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                         store.add_memory(fact, source="model")
                         memories_added.append(fact)
                         existing.add(fact)
-                msg = store.add_message(cid, "assistant", parsed.text, stopped=stopped)
-                store.touch_conversation(cid)
+                # картинки из generate_image → строки IMAGE: с HTTP-маршрутом:
+                # без этого модель обещает «появилась в чате», а показать её
+                # некому (фронт рисует только IMAGE:/YOUTUBE:/URL: строки)
+                seen_imgs = []
+                for m_ in messages:
+                    if m_.get("role") != "tool":
+                        continue
+                    for mt in re.findall(
+                            r"Картинка готова за [\d.,]+с: (.+?image_[\w]+\.png)",
+                            m_.get("content") or ""):
+                        name = mt.replace(chr(92), "/").rsplit("/", 1)[-1]
+                        url = f"/api/screenshots/{name}"
+                        if url not in seen_imgs:
+                            seen_imgs.append(url)
+                if seen_imgs and "IMAGE:" not in parsed.text:
+                    parsed.text += chr(10) + chr(10) + chr(10).join(
+                        f"IMAGE: {u}" for u in seen_imgs)
+                # документы document_create → ссылки в ответе (файлы уже в
+                # артефактах беседы, панель их видит сама)
+                seen_docs = []
+                for m_ in messages:
+                    if m_.get("role") != "tool":
+                        continue
+                    for mt in re.findall(
+                            r"Документ готов: (.+?) \(", m_.get("content") or ""):
+                        if mt not in seen_docs:
+                            seen_docs.append(mt)
+                if seen_docs and "/api/artifact/" not in parsed.text:
+                    parsed.text += chr(10) + chr(10) + chr(10).join(
+                        f"[📄 {d}](/api/artifact/{cid}/"
+                        f"{urllib.parse.quote(d)})" for d in seen_docs)
+
+                _reason_sec = (t_reason1 - t_reason0) if t_reason0 else 0.0
+                sec_txt = " · ".join(
+                    f"{k} {v}" for k, v in sec_tokens.items())
+                trace.insert(0, {
+                    "tool": "_meta",
+                    "summary": ("генерация {} с · мысли {} с ({} симв.) · "
+                                "инструментов {} · промпт: {} · всего {} т").format(
+                        round(time.time() - t0, 1), round(_reason_sec, 1),
+                        len("".join(reason_chunks)), max(0, len(trace) - 1),
+                        sec_txt or "-", sys_tokens),
+                    "ok": True,
+                })
+                try:
+                    msg = store.add_message(cid, "assistant", parsed.text,
+                                            stopped=stopped,
+                                            reasoning="".join(reason_chunks),
+                                            trace=json.dumps(
+                                                trace, ensure_ascii=False))
+                    store.touch_conversation(cid)
+                except sqlite3.IntegrityError:
+                    # диалог удалили, пока I.R. отвечал — терять нечего,
+                    # пользователю ошибку тоже не показываем
+                    msg = {"id": "deleted", "role": "assistant",
+                           "content": parsed.text}
                 mood = parsed.mood
                 bump_stat(store, "requests")
                 bump_stat(store, "tokens", ntok)
@@ -2721,6 +2713,9 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     "memories_added": memories_added,
                     "brain": brain,
                     "cloud_model": cloud_model or "",
+                    "reflected": reflected,
+                    "ctx": {"used": sys_tokens + tools_tokens + total,
+                            "limit": n_ctx},
                     "knowledge_used": knowledge_used,
                     "sources": knowledge_sources,
                     "rounds": _round + 1 if text.strip() else 0,
@@ -2729,56 +2724,6 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 pass  # клиент ушёл — результат уже в базе
 
     return Handler
-
-
-ATTACH_TTL_DAYS = 3
-
-
-def hygiene_clean(data_dir: Path):
-    """
-    Гигиена данных: LRU кэша TTS (100 МБ), скриншоты (последние 50) и
-    вложения.
-
-    Вложения чистятся по возрасту особенно охотно: путь к ним живёт только в
-    рабочей копии настроек запроса (_extra_roots в RUNTIME_ONLY_SETTINGS),
-    то есть после перезапуска Raven файл уже недостижим ни для модели, ни для
-    UI — он просто занимает диск.
-    """
-    removed = {"tts": 0, "shots": 0, "attachments": 0}
-    try:
-        tts_dir = Path(data_dir) / "tts_cache"
-        if tts_dir.exists():
-            files = sorted(tts_dir.glob("*.wav"), key=lambda f: f.stat().st_mtime,
-                           reverse=True)
-            total = 0
-            for f in files:
-                total += f.stat().st_size
-                if total > 100_000_000:
-                    f.unlink(missing_ok=True)
-                    removed["tts"] += 1
-        shots = Path(data_dir) / "screenshots"
-        if shots.exists():
-            sf = sorted(shots.glob("screenshot_*.png"),
-                        key=lambda f: f.stat().st_mtime, reverse=True)
-            for f in sf[50:]:
-                f.unlink(missing_ok=True)
-                removed["shots"] += 1
-        att = Path(data_dir) / "attachments"
-        if att.exists():
-            cutoff = time.time() - ATTACH_TTL_DAYS * 86400
-            for f in att.iterdir():
-                try:
-                    if f.is_file() and f.stat().st_mtime < cutoff:
-                        f.unlink(missing_ok=True)
-                        removed["attachments"] += 1
-                except OSError:
-                    continue
-        if any(removed.values()):
-            log.info("гигиена: удалено %s", removed)
-    except Exception as e:
-        # раньше молча проглатывалось всё — каталог мог не чиститься месяцами
-        log.warning("гигиена %s упала: %s", data_dir, e)
-    return removed
 
 
 def serve(ui_dir: Path, store, llama, state, data_dir: Path, base_dir: Path,
@@ -2917,6 +2862,126 @@ def serve(ui_dir: Path, store, llama, state, data_dir: Path, base_dir: Path,
     tg_service.apply()
     apply_mcp()
 
+    # ---- планировщик: напоминания, брифинг по расписанию, затухание памяти,
+    #      забота о машине, мониторинг папок ----
+    import scheduler as scheduler_mod
+
+    def alert_owner(title, text):
+        """Уведомить владельца: очередь UI + тост (если не выключены)."""
+        state["notifications"].append(
+            {"id": "a" + str(time.time()), "title": title, "text": text,
+             "ts": time.time()})
+        if len(state["notifications"]) > 300:
+            del state["notifications"][:-200]
+        if store.load_settings().get("os_toasts", True):
+            scheduler_mod.windows_toast(title, text)
+
+    artifacts_root_serve = Path(data_dir) / "artifacts"
+
+
+    # ---- миссии: полноценный агентный ход по расписанию ----
+    def run_mission(mission):
+        """Миссия = ход с инструментами в беседе «Миссии».
+
+        Запускается через собственный /api/chat — вся агентная обвязка
+        (инструменты, секции, артефакты, очередь) работает как для
+        владельца, дублировать цикл не нужно.
+        """
+        try:
+            conv = next((c for c in store.list_conversations()
+                         if c["title"] == "Миссии"), None)
+            if not conv:
+                conv = store.create_conversation("Миссии")
+            cid = conv["id"]
+            store.add_message(cid, "user", "🎭 " + mission["text"])
+            base = f"http://127.0.0.1:{port}"
+            req = urllib.request.Request(
+                base + "/api/chat", method="POST",
+                data=json.dumps({"conversation_id": cid,
+                                 "content": mission["text"]}).encode("utf-8"),
+                headers={"Content-Type": "application/json",
+                         "Origin": base})
+            reply = []
+            with urllib.request.urlopen(req, timeout=3600) as r:
+                for raw in r:
+                    line = raw.decode("utf-8", "replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    ev = json.loads(line[5:].strip())
+                    if ev.get("type") == "token":
+                        reply.append(ev.get("text", ""))
+                    elif ev.get("type") == "done":
+                        break
+            head = "".join(reply).strip()[:160]
+            alert_owner("🎭 Миссия выполнена",
+                        mission["text"][:80] + (" — результат в беседе "
+                                                "«Миссии»: " + head
+                                                if head else
+                                                " — результат в беседе «Миссии»"))
+        except Exception as e:
+            alert_owner("🎭 Миссия не удалась",
+                        mission["text"][:80] + ": " + str(e)[:120])
+
+    def check_missions():
+        import calendar
+        due = store.missions_due(time.strftime("%H:%M"),
+                                 calendar.weekday(*time.localtime()[:3]))
+        for m in due:
+            store.missions_set_last_run(m["id"])
+            tasks.spawn(f"миссия: {m['text'][:40]}", run_mission, m)
+        return len(due)
+
+    # ---- хуки «когда… — сделай…»: события → действия ----
+    def fire_hooks(event, detail=""):
+        """Выполнить хуки события. mission — фоном как полноценный ход."""
+        try:
+            hooks = store.hooks_for_event(event, detail)
+        except Exception:
+            return 0
+        for h in hooks:
+            try:
+                if h["action"] == "notify":
+                    alert_owner("🪝 Хук: " + h["event"],
+                                h["action_text"][:160])
+                elif h["action"] == "memory":
+                    store.add_memory(h["action_text"], source="hook")
+                    alert_owner("🪝 Хук: запомнил", h["action_text"][:160])
+                elif h["action"] == "mission":
+                    tasks.spawn(f"хук-миссия: {h['action_text'][:40]}",
+                                run_mission, {"text": h["action_text"]})
+                    alert_owner("🪝 Хук: миссия запущена",
+                                h["action_text"][:160])
+            except Exception:
+                pass
+        return len(hooks)
+
+    scheduler_mod.start(
+        store, llama,
+        fire_due=lambda: collect_due_reminders(store, state),
+        compose_briefing=compose_briefing,
+        notify=alert_owner,
+        data_dir=Path(data_dir),
+        backup_build=lambda: build_backup_bytes(store, artifacts_root_serve,
+                                                state),
+        compose_day_summary=compose_day_summary,
+        check_missions=check_missions)
+
+    # хук «когда Raven стартует — …» (кулдаун решает, что не каждый старт)
+    try:
+        fire_hooks("startup")
+    except Exception:
+        pass
+
+    # ---- мониторинг сайтов: запускается только если владелец просил ----
+    # (правила в настройках; пусто = поток просто спит)
+    import site_watch as site_watch_mod
+    site_watch_mod.start(alert_owner, store.load_settings)
+
+    import musicgen as musicgen_mod
+    import triposr as triposr_mod
+
+
+
     services = {
         "artifacts": Path(data_dir) / "artifacts",
         "tts": TTS(Path(data_dir) / "tts_cache"),
@@ -2925,6 +2990,8 @@ def serve(ui_dir: Path, store, llama, state, data_dir: Path, base_dir: Path,
         "asr": asr_worker,
         "sd": sd_gen.SD(Path(data_dir).parent / "sd",
                         Path(data_dir) / "screenshots"),
+        "musicgen": musicgen_mod.MusicGen(Path(data_dir).parent / "musicgen"),
+        "triposr": triposr_mod.TripoSR(Path(data_dir).parent / "triposr"),
         "attachments": Path(data_dir) / "attachments",
         "plugins_dir": Path(data_dir).parent / "plugins",
         "stt": STT(Path(data_dir).parent / "whisper-models"),
@@ -2935,8 +3002,54 @@ def serve(ui_dir: Path, store, llama, state, data_dir: Path, base_dir: Path,
         "mcp": mcp,
         "tg_reply": tg_reply,
         "apply_mcp": apply_mcp,
+        "notify": alert_owner,
+        "fire_hooks": fire_hooks,
     }
+    # OCR ленивый и необязательный: сбой инициализации не должен ронять старт
+    try:
+        import ocr as ocr_mod
+        services["ocr"] = ocr_mod.WindowsOCR(Path(data_dir))
+    except Exception as e:
+        log.warning("OCR недоступен: %s", e)
     handler = make_handler(ui_dir, store, llama, state, services)
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), handler)
-    httpd.daemon_threads = True
+
+    def bind_server(bind_port):
+        """Сокет на 127.0.0.1 или (LAN-режим) на всех интерфейсах."""
+        cfg = store.load_settings()
+        if cfg.get("lan_enabled"):
+            state["lan_ips"] = local_ips()
+            host = "0.0.0.0"
+            log.info("LAN-доступ включён: адреса %s, порт %s",
+                     ", ".join(sorted(state["lan_ips"])) or "?", bind_port)
+        else:
+            state["lan_ips"] = set()
+            host = "127.0.0.1"
+        srv = ThreadingHTTPServer((host, bind_port), handler)
+        srv.daemon_threads = True
+        return srv
+
+    def start_serving(srv):
+        threading.Thread(target=srv.serve_forever, daemon=True,
+                         name="raven-http").start()
+
+    httpd = bind_server(port)
+    start_serving(httpd)
+    state["httpd"] = httpd
+
+    def rebind_http():
+        """
+        Перепривязать сокет после включения/выключения LAN — Raven
+        перезапускать не нужно. Уже идущие ответы дочитываются в своих
+        (daemon-)потоках старого сервера: закрытие слушающего сокета живые
+        соединения не рвёт.
+        """
+        nonlocal httpd
+        old = httpd
+        old.shutdown()
+        old.server_close()
+        httpd = bind_server(port)
+        start_serving(httpd)
+        state["httpd"] = httpd
+
+    state["rebind_http"] = rebind_http
     return httpd, knowledge, vision, tg_service, mcp

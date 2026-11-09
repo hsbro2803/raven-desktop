@@ -2,7 +2,6 @@
 """Экспорт V15 без unsloth: ручное слияние адаптера на CPU → GGUF."""
 import os
 import sys
-import time
 from pathlib import Path
 
 # кэш HuggingFace — на диске проекта (L:), не на C:

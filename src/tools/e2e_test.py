@@ -1,8 +1,6 @@
 # -*- coding: utf-8 -*-
 """E2E-тест Raven (волна 1): чат+артефакты, TTS→STT замкнутый цикл, экспорт."""
 import json
-import subprocess
-import sys
 import time
 import urllib.request
 

@@ -1,0 +1,19 @@
+# Рантайм-зависимости Raven Desktop.
+#
+# Ядро (backend.py, db.py, tools_def.py, scheduler.py, knowledge.py,
+# mcp_client.py, telegram.py, cloud.py) работает на чистой стандартной
+# библиотеке. Ниже — то, что нужно отдельным возможностям; в собранном
+# Raven.exe всё нужное уже вшито, файл — для запуска из исходников:
+#
+#   python -m pip install -r requirements-runtime.txt
+#   cd src && python raven.py --no-window --debug
+#
+faster-whisper   # STT (speech.py); без него голосовой ввод недоступен
+numpy            # STT (чтение WAV) и ускоренный семантический поиск (knowledge.py)
+pypdf            # чтение PDF в знаниях и вложениях
+pystray          # иконка в трее
+Pillow           # картинка трея (PIL)
+pywebview        # нативное окно (опционально: без него — Edge --app)
+
+# Для дообучения I.R. V14 — отдельное окружение .venv-train (torch,
+# transformers, peft, unsloth, sherpa_onnx), сюда не входит.

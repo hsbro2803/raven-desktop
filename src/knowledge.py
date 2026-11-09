@@ -156,10 +156,16 @@ class Knowledge:
         self._conn.commit()
         self._lock = threading.Lock()
         self.embed_server = None
+        # кэш семантического индекса: (key, ids, texts, docs, matrix|None);
+        # без него каждый запрос перечитывал все чанки и распаковывал векторы
+        self._sem_cache = None
         self.e5_query = (e5_prefixes or [False])[0]
         self.e5_passage = (e5_prefixes or [False, False])[1]
         self._try_start_embeddings(llama_dir, embed_dir)
         self._check_embedder_version()
+
+    def _invalidate_sem_cache(self):
+        self._sem_cache = None
 
     def _open(self):
         conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
@@ -186,6 +192,7 @@ class Knowledge:
                 "INSERT INTO knowledge_meta (key, value) VALUES ('embedder', ?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (cur,))
             self._conn.commit()
+            self._invalidate_sem_cache()
             if n:
                 logging.getLogger("raven.knowledge").info(
                     "эмбеддер сменился (%s -> %s), переиндексирую %d чанков…",
@@ -208,6 +215,7 @@ class Knowledge:
                         "UPDATE knowledge_chunks SET embedding=? WHERE id=?",
                         (self._pack(v), cid))
                 self._conn.commit()
+            self._invalidate_sem_cache()
             logging.getLogger("raven.knowledge").info(
                 "переиндексация готова: %d чанков", len(rows))
         except Exception as e:
@@ -279,7 +287,23 @@ class Knowledge:
                     (doc_id, i, ch, emb),
                 )
             self._conn.commit()
+            self._invalidate_sem_cache()
         return {"id": doc_id, "name": name, "chunks": len(chunks)}
+
+    def doc_text(self, doc_id: int) -> str:
+        """Полный текст документа (для SRS-вопросов)."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT text FROM knowledge_chunks WHERE doc_id=? "
+                "ORDER BY idx", (doc_id,)).fetchall()
+        return chr(10).join(r[0] for r in rows)
+
+    def find_document(self, name):
+        """id документа по точному имени (дедупликация ingest_folder) или None."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id FROM knowledge_docs WHERE name=?", (name,)).fetchone()
+        return row[0] if row else None
 
     def list_documents(self):
         with self._lock:
@@ -295,6 +319,7 @@ class Knowledge:
             self._conn.execute("DELETE FROM knowledge_chunks WHERE doc_id=?", (doc_id,))
             self._conn.execute("DELETE FROM knowledge_docs WHERE id=?", (doc_id,))
             self._conn.commit()
+            self._invalidate_sem_cache()
 
     def doc_count(self):
         with self._lock:
@@ -322,18 +347,73 @@ class Knowledge:
         return [{"id": r[0], "text": r[1], "doc": r[2], "score": round(s, 2)}
                 for r, s in zip(rows, scores)]
 
+    def _semantic_index(self):
+        """
+        Строки для семантического поиска + матрица нормализованных векторов
+        (numpy, если есть). Кэш по (количеству чанков, последнему id):
+        раньше каждый запрос перечитывал таблицу и распаковывал каждый вектор
+        структурой в чистом Python.
+        Возврат (key, ids, texts, docs, matrix) — matrix None, если numpy нет.
+        """
+        rows = self._conn.execute(
+            "SELECT c.id, c.text, d.name, c.embedding FROM knowledge_chunks c "
+            "JOIN knowledge_docs d ON d.id = c.doc_id "
+            "WHERE c.embedding IS NOT NULL ORDER BY c.rowid"
+        ).fetchall()
+        key = (len(rows), rows[-1][0] if rows else 0)
+        if self._sem_cache is not None and self._sem_cache[0] == key:
+            return self._sem_cache
+        ids = [r[0] for r in rows]
+        texts = [r[1] for r in rows]
+        docs = [r[2] for r in rows]
+        mat = None
+        if rows:
+            try:
+                import numpy as np
+                blob = b"".join(r[3] for r in rows)
+                mat = np.frombuffer(blob, dtype=np.float32) \
+                        .reshape(len(rows), -1).copy()
+                norms = np.linalg.norm(mat, axis=1)
+                norms[norms == 0] = 1.0
+                mat /= norms[:, None]
+            except Exception:
+                mat = None
+        self._sem_cache = (key, ids, texts, docs, mat)
+        return self._sem_cache
+
     def _semantic(self, query, top_k):
         try:
             qv = self._embed([query], is_query=True)[0]
         except Exception:
             return []
+        _key, ids, texts, docs, mat = self._semantic_index()
+        if not ids:
+            return []
+        if mat is None:
+            return self._semantic_slow(qv, ids, texts, docs, top_k)
+        import numpy as np
+        q = np.asarray(qv, dtype=np.float32)
+        qn = float(np.linalg.norm(q)) or 1.0
+        scores = mat @ (q / qn)
+        k = min(top_k, len(scores))
+        if k < len(scores):
+            part = np.argpartition(-scores, k - 1)[:k]
+        else:
+            part = np.arange(len(scores))
+        part = part[np.argsort(-scores[part])]
+        return [{"id": ids[i], "text": texts[i], "doc": docs[i],
+                 "score": round(float(scores[i]), 3)}
+                for i in part if scores[i] > 0.2]
+
+    def _semantic_slow(self, qv, ids, texts, docs, top_k):
+        """Чистый Python — путь без numpy (маленькие базы)."""
+        scored = []
+        qn = sum(x * x for x in qv) ** 0.5 or 1.0
         rows = self._conn.execute(
             "SELECT c.id, c.text, d.name, c.embedding FROM knowledge_chunks c "
             "JOIN knowledge_docs d ON d.id = c.doc_id "
             "WHERE c.embedding IS NOT NULL"
         ).fetchall()
-        scored = []
-        qn = sum(x * x for x in qv) ** 0.5 or 1.0
         for r in rows:
             v = self._unpack(r[3])
             vn = sum(x * x for x in v) ** 0.5 or 1.0

@@ -157,7 +157,7 @@ class VisionServer:
             raise RuntimeError(self.detail or "Зрение недоступно")
         try:
             return self._call(image_path, question, temp)
-        except urllib.error.HTTPError as e:
+        except urllib.error.HTTPError:
             # VL поднялся на GPU и health прошёл, но VRAM кончилась на первом
             # кадре (8B-мозг рядом) — перезапускаем на CPU и пробуем ещё раз
             if not self.on_gpu:

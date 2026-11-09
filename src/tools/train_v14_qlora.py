@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""QLoRA-дообучение I.R. V14 поверх Qwen3-8B (адаптация пайплайна
+r"""QLoRA-дообучение I.R. V14 поверх Qwen3-8B (адаптация пайплайна
 «Модель ИИ I.R. (оригинал)» → train_lora.py).
 
 ВАЖНО (8 ГБ VRAM — впритык):
@@ -47,7 +47,24 @@ def main():
     if len(rows) < 20:
         print(f"Внимание: всего {len(rows)} примеров — для устойчивого эффекта "
               f"желательно 200+. Продолжаю.")
-    ds = Dataset.from_list(rows)
+    # плоские пары {conversation, instruction, output} → chat-формат;
+    # строки с готовыми messages (tool_calls и т.п.) проходят как есть
+    chat_rows = []
+    for r in rows:
+        if "messages" in r:
+            chat_rows.append({"messages": r["messages"]})
+            continue
+        msgs = []
+        conv = (r.get("conversation") or "").strip()
+        if conv:
+            msgs.append({"role": "system", "content": conv})
+        msgs.append({"role": "user", "content": r.get("instruction", "")})
+        out = r.get("output", "")
+        if out:
+            msgs.append({"role": "assistant", "content": out})
+        if len(msgs) >= 2:
+            chat_rows.append({"messages": msgs})
+    ds = Dataset.from_list(chat_rows)
 
     bnb = BitsAndBytesConfig(
         load_in_4bit=True,

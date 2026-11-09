@@ -1,0 +1,366 @@
+/* ============ i18n Raven: словарь и применение ============
+   Оболочка переводится по data-i18n* атрибутам (текст, placeholder, title).
+   Язык живёт в localStorage (мгновенное применение при старте) и дублируется
+   в настройки Raven (settings.language — переживает бэкап и переустановку).
+   Осознанная граница: реплики модели, системный промпт и протокол артефактов
+   остаются русскими — это характер I.R., а не строка интерфейса. */
+"use strict";
+
+const I18N = {
+  en: {
+    "brand.sub": "personal assistant",
+    "btn.new": "＋ New chat",
+    "search.ph": "Search chats…",
+    "foot.memory": "◈ Memory",
+    "foot.settings": "⚙ Settings",
+    "tt.private": "Private mode — the chat is not saved",
+    "tt.memory": "Long-term memory",
+    "tt.settings": "Settings",
+    "hd.brain": "Brain", "hd.disk": "Disk", "hd.ram": "RAM", "hd.base": "Knowledge",
+    "tt.knowledge": "Knowledge base",
+    "tt.nest": "Artifact nest",
+    "tt.todo": "Tasks & reminders",
+    "tt.project": "Open project folder",
+    "tt.wake": "Sleep mode: wait for “Raven” from the tray",
+    "tt.menu": "Menu",
+    "menu.exportMd": "Export chat → Markdown",
+    "menu.exportJson": "Export chat → JSON",
+    "menu.backup": "⭳ Back up everything (ZIP)",
+    "menu.restore": "⭱ Restore from backup…",
+    "menu.briefing": "☀ Morning briefing",
+    "menu.ab": "⚖ A/B: local vs cloud",
+    "menu.present": "⛶ Presentation mode",
+    "menu.presentOff": "⛶ Exit presentation mode",
+    "menu.perspectives": "⚖ Three points of view (from the input box)",
+    "tt.tpl": "Prompt templates",
+    "tt.rail": "Collapse sidebar (Ctrl+B)",
+    "tt.unrail": "Expand sidebar (Ctrl+B)",
+    "side.projects": "Projects",
+    "side.recent": "Chats",
+    "side.chats": "Chats",
+    "side.workspace": "Workspace",
+    "ws.empty": "Folders where I.R. can work. Add the first one below.",
+    "ws.activeT": "Active workspace",
+    "ws.removeT": "Remove",
+    "ws.activated": "Workspace: {folder}",
+    "ws.removed": "Removed from workspace",
+    "ws.add": "＋ Add folder",
+    "ws.added": "Folder added — I.R. can work there",
+    "ws.exists": "This folder is already in the workspace",
+    "ws.pickFail": "No folder picked (in browser — use Settings → Allowed folders)",
+    "ws.open.h": "📂 Open folder",
+    "ws.native": "Browse in Explorer…",
+    "ws.computer": "This PC",
+    "ws.addHere": "✓ Add this folder",
+    "ws.manualAdd": "Add",
+    "ws.badPath": "Folder not found",
+    "ws.waiting": "Waiting for your pick…",
+    "ws.pickCancel": "No folder picked",
+    "ws.noDrives": "No drives found",
+    "ws.noChatsYet": "No chats in this project yet — move one with 📁",
+    "side.moveTo": "Move to…",
+    "side.toGeneral": "General chats",
+    "side.pinned": "📌 Pinned",
+    "ws.newChatIn": "New chat in this project",
+    "ctx.rename": "✎ Rename",
+    "ctx.renamed": "Renamed",
+    "ctx.pin": "📌 Pin",
+    "ctx.unpin": "📌 Unpin",
+    "ctx.del": "🗑 Delete",
+    "pb.new": "＋ chat",
+    "pb.change": "Switch",
+    "st.theme": "Theme",
+    "st.theme.dark": "Dark",
+    "st.theme.light": "Light",
+    "st.zoom": "Interface scale",
+    "menu.exportHtml": "Export chat → HTML (with images)",
+    "st.cloud.hf": "🎁 Free: HuggingFace",
+    "st.cloud.sf": "🎁 Free: SiliconFlow",
+    "st.cloud.freeHint": "HuggingFace: sign up free, token at huggingface.co/settings/tokens (with Inference permission). SiliconFlow: email sign-up, free models included. The button fills address and model — just paste your key.",
+    "menu.palette": "⚡ Command palette (Ctrl+K)",
+    "pal.ph": "Chat, project or action…  (↑↓ — pick, Enter — go, Esc — close)",
+    "pal.chat": "chat",
+    "pal.action": "action",
+    "pal.empty": "Nothing found",
+    "pal.newChat": "New chat",
+    "pal.openFolder": "Open folder (workspace)",
+    "tt.tools": "Chat tools & brain mode",
+    "tt.think": "Thinking mode: as in Settings",
+    "tt.think.on": "Thinking mode: ON for the next message",
+    "tt.think.off": "Thinking mode: OFF for the next message",
+    "tt.scrollDown": "Scroll to bottom",
+    "msg.copy": "✎ Copy text",
+    "msg.copied": "Copied",
+    "msg.quote": "↩ Reply quoting this",
+    "msg.rerollFrom": "⟳ Regenerate from here",
+    "msg.del": "🗑 Delete message",
+    "msg.delQ": "Delete this message?",
+    "msg.deleted": "Message deleted",
+    "menu.hotkeys": "⌨ Keyboard shortcuts (F1)",
+    "hk.h": "⌨ Keyboard shortcuts",
+    "hk.palette": "Command palette — chats, projects, actions",
+    "hk.new": "New chat (inside the active project)",
+    "hk.find": "Search conversations",
+    "hk.rail": "Toggle sidebar",
+    "hk.send": "Send message",
+    "hk.newline": "New line in the input",
+    "hk.esc": "Close panel/menu · stop generation",
+    "hk.help": "This help",
+    "hk.zoom": "Interface scale",
+    "hk.rename": "Double-click a chat/project name to rename",
+    "hk.ctx": "Right-click a chat/message for the context menu",
+    "hk.drag": "Chat onto a project · file into the composer",
+    "fk.banner": "Forked from",
+    "fk.open": "Open original",
+    "fk.unknown": "the original",
+    "side.expand": "Expand",
+    "side.collapse": "Collapse",
+    "side.noProjects": "Move a chat here with the 📁 button",
+    "side.noChats": "No chats yet",
+    "side.noRecent": "No chats yet",
+    "side.move": "Chat actions",
+    "side.movedProjects": "Moved to Projects",
+    "side.movedRecent": "Moved to general chats",
+    "side.movedTo": "Moved to project: {folder}",
+    "srs.status": "Cards: {total}, due now: {due}",
+    "srs.thinking": "Making up a question…",
+    "srs.done": "Everything is reviewed for now — come back when new documents appear.",
+    "srs.error": "Error: {msg}",
+    "srs.next": "Next review in {days} days.",
+    "tpl.h": "📐 Prompt templates",
+    "tpl.save": "＋ Save text from the input box",
+    "tpl.empty": "Empty. Write a reusable prompt in the input box and press “Save”.",
+    "tpl.needText": "Write the prompt in the input box first — I’ll save it as a template",
+    "tpl.saved": "Template saved",
+    "menu.pomodoro": "🍅 Pomodoro",
+    "menu.pomodoroStop": "■ Stop Pomodoro",
+    "pomo.work": "work",
+    "pomo.break": "break",
+    "pomo.cycle": "cycle",
+    "pomo.doneWork": "25 minutes of work — 5 minute break",
+    "pomo.sayBreak": "Five minute break.",
+    "pomo.doneBreak": "Break is over — back to work",
+    "pomo.sayWork": "Back to work.",
+    "st.recall": "“Have we discussed this?” — let I.R. recall similar questions from past chats",
+    "st.reflect": "Self-check (LLM judge): long answers get reviewed and rewritten by a second pass — more accurate, but twice as slow",
+    "st.routines.h": "Routines (scheduled, as toasts)",
+    "st.briefing.on": "☀ Morning briefing",
+    "st.briefing.time": "Briefing time",
+    "st.daySum.on": "🌙 Day summary",
+    "st.daySum.time": "Summary time",
+    "done.reflected": "✎ rewritten after self-check",
+    "menu.browser": "Open in browser",
+    "menu.about": "About",
+    "menu.exit": "Exit",
+    "welcome.sub1": "The brain is ",
+    "welcome.sub2": ", running locally on your computer",
+    "p.memory.h": "◈ I.R. Memory",
+    "p.memory.hint": "Facts I.R. takes into account in every chat.",
+    "p.memory.ph": "E.g.: my name is Alex",
+    "p.memory.add": "Remember",
+    "graph.h": "🕸 Raven memory graph",
+    "graph.consolidate": "Merge near-duplicate memories",
+    "p.nest.h": "⬡ Artifact nest",
+    "p.nest.hint": "Everything I.R. made in this chat: scenes, melodies, files.",
+    "p.nest.zip": "⭳ Download all as ZIP",
+    "p.know.h": "▤ Knowledge base",
+    "p.know.hint": "Documents I.R. reads when answering.",
+    "p.know.upload": "＋ Add file (txt, md, pdf, docx, code…)",
+    "p.todo.h": "⏰ Tasks",
+    "p.todo.hint": "One-shot or daily reminders. Raven will toast them.",
+    "p.todo.ph": "What to remind about?",
+    "p.todo.when": "When",
+    "p.todo.daily": "daily",
+    "ov.loading": "Waking I.R. up…",
+    "ov.loadingDetail": "Loading the model into memory",
+    "ov.error": "⚠ I.R. failed to wake up",
+    "ov.retry": "Try again",
+    "st.h": "⚙ Settings",
+    "st.system": "Character (I.R. system prompt)",
+    "st.temp": "Temperature:",
+    "st.npredict": "Response length (tokens)",
+    "st.ctx": "Context",
+    "st.gpu": "Brain mode",
+    "st.gpu.auto": "Auto (GPU, CPU fallback)",
+    "st.gpu.gpu": "GPU only",
+    "st.gpu.cpu": "CPU only",
+    "st.thinking": "I.R. reasoning",
+    "st.think.off": "Off — instant answers",
+    "st.think.on": "On — thinks out loud (deeper, slower)",
+    "st.think.auto": "Auto — per task (code → thinks, “how are you?” → no)",
+    "st.wakeFilter": "In voice mode wait for the word “Raven” (otherwise answers any phrase)",
+    "st.voice.h": "Voice",
+    "st.ttsVoice": "TTS voice",
+    "st.ttsEngine": "TTS engine",
+    "st.tts.auto": "Auto (Piper if installed)",
+    "st.tts.piper": "Piper — Irina voice (natural)",
+    "st.tts.sapi": "SAPI — system voice",
+    "st.rate": "Speech rate:",
+    "st.sttEngine": "Speech recognition (microphone)",
+    "st.stt.auto": "Auto (Whisper CUDA)",
+    "st.stt.whisper": "Whisper — universal",
+    "st.stt.gigaam": "GigaAM — Russian, 7× faster",
+    "st.sttModel": "Whisper model (bigger — more accurate, slower)",
+    "done.ctx": "context",
+    "st.autoTts": "Read I.R. answers aloud automatically",
+    "st.soundReady": "Soft chime when the brain is ready (after loading)",
+    "st.look.h": "Appearance & window",
+    "st.bg": "Background",
+    "st.bg.blob": "Liquid blob",
+    "st.bg.particles": "Sparks",
+    "st.bg.off": "Off",
+    "st.tray": "When window closes",
+    "st.tray.yes": "Live in the tray",
+    "st.tray.no": "Shut down",
+    "st.language": "Interface language",
+    "st.tools.h": "Tools & memory",
+    "st.agent": "Agent tools — I.R. can read files, compute and perform actions (risky ones require approval)",
+    "st.hands": "“Hands” — I.R. can control mouse and keyboard (each action requires approval)",
+    "st.persona": "Persona",
+    "st.persona.ir": "I.R. — general assistant",
+    "st.persona.coder": "Developer — code first",
+    "st.persona.writer": "Editor — vivid language",
+    "st.persona.operator": "Operator — commands only",
+    "st.roots": "Allowed folders for files (;;-separated; empty — file access is off)",
+    "st.city": "City for the morning briefing (empty — no weather)",
+    "st.project": "Active project (a folder whose files I.R. can read)",
+    "st.projectClear": "Clear project",
+    "st.autoMem": "Auto-memory: extract facts from chats",
+    "st.watch": "Watch folders (;;-separated; a new file gets a toast; empty — off)",
+    "st.machineCare": "Machine care: warn if disk < 5 GB or RAM ≥ 92%",
+    "st.knowInject": "Inject knowledge into answers",
+    "st.cloud.h": "Cloud brain (OpenRouter)",
+    "st.router": "Mode",
+    "st.router.local": "Local only (I.R.)",
+    "st.router.cloud": "Cloud only",
+    "st.router.auto": "Auto: hard → cloud",
+    "st.cloudModel": "Cloud model",
+    "st.key": "OpenRouter key (stored locally; empty — keep as is)",
+    "st.tg.h": "Telegram bot",
+    "st.tg.hint": "A personal bot: the same brain, memory and knowledge — from your phone. Token from @BotFather. Without an allow-list only the owner (first writer) is answered.",
+    "st.tgToken": "Bot token",
+    "st.tgUsers": "Allowed users (comma-separated; empty = owner only)",
+    "st.tgEnable": "Enable the bot",
+    "st.mcp.h": "MCP servers (tools for the agent)",
+    "st.mcp.label": "Server list (JSON: [{\"name\":\"fs\",\"command\":\"python -m mcp_server_fs C:/path\"}])",
+    "st.plugins.h": "Plugins (custom tools)",
+    "st.plugins.hint": "Each .py in the plugins/ folder next to Raven.exe becomes an agent tool: the name, description and permission level come from the file. A new tool requires approval by default — “auto” must be declared in the plugin itself.",
+    "st.plugins.rescan": "Rescan folder",
+    "st.import.h": "Chat import",
+    "st.import.hint": "ChatGPT or Claude export (conversations.json) — chats appear in the list tagged with the source. A RAVEN OS knowledge file goes to memory.",
+    "st.import.btn": "⭳ Import conversations.json",
+    "st.ds.h": "V14 dataset (fine-tuning)",
+    "st.ds.build": "Build from chats",
+    "st.ds.save": "Save JSONL",
+    "st.ds.hint": "Build question-answer pairs, strike out the bad ones — then hand the file to training (src/tools/train_v14_qlora.py).",
+    "st.platform.h": "Platform — Raven as a local API",
+    "st.platform.hint": "Any OpenAI-compatible program on this computer can answer with Raven’s brain — with your memory, knowledge and character. Address:",
+    "st.apiKey": "Platform key",
+    "st.apiShow": "Show",
+    "st.apiCopy": "Copy curl",
+    "st.apiRegen": "New key",
+    "st.testVoice": "Play a voice sample after saving",
+    "st.wakeAlways": "🌙 Sleep mode: listen for “Raven” from the tray (to enable now — the 🌙 button in the header)",
+    "st.autostart": "Start Raven with Windows",
+    "st.lan.h": "Access from other devices",
+    "st.lan.enable": "Allow access from your phone and other devices on the same Wi-Fi (applies immediately, no restart)",
+    "st.lan.key": "Access key (shared by all devices; the link looks like http://address:port/?key=KEY)",
+    "st.lan.copy": "Copy the phone link",
+    "st.lan.regen": "New key",
+    "st.lan.hintOff": "Off — Raven answers only on this computer.",
+    "st.lan.hintOn": "On your phone open: {url}",
+    "st.lan.hintFw": "Enabled. If the phone can’t connect — allow Raven in Windows Firewall (private networks).",
+    "st.lan.on": "Access from other devices is on — the link is in Settings",
+    "st.lan.off": "Access from other devices is closed",
+    "st.lan.needOn": "Enable access and save first",
+    "st.lan.copied": "Link copied — open it on your phone",
+    "st.lan.regenDone": "New key ready — the old link no longer works",
+    "st.restartBrain": "Restart the brain",
+    "st.save": "Save",
+    "cap.h": "✎ Quick note",
+    "cap.ph": "A thought, idea, link… (Ctrl+Enter to save)",
+    "cap.save": "Save",
+    "about.close": "Close",
+    "tt.attach": "Attach a file",
+    "tt.memo": "Voice recorder — a voice note into memory",
+    "tt.mic": "Voice input",
+    "composer.ph": "Write to I.R.…  (Enter — send, Shift+Enter — new line)",
+    "tt.voiceMode": "Voice mode: you speak — I.R. listens and answers aloud",
+    "tt.send": "Send",
+    "tt.stop": "Stop",
+    // ---- динамические строки JS ----
+    "brain.stopped": "stopped",
+    "brain.starting": "starting…",
+    "brain.loading": "loading model…",
+    "brain.ready": "ready",
+    "brain.error": "error",
+    "composer.busy": "I.R. is answering… you can stop with the ■ button",
+    "queue.waiting": "⏳ I.R. is answering another question — your turn is #{n}",
+    "queue.position": "I.R.: in the queue, position {n}",
+    "queue.start": "I.R.: thinking…",
+    "feed.older": "↑ Show {n} more messages from the start of the chat",
+    "conv.more": "↓ Show more chats ({n})",
+    "toast.done": "I.R. finished — refreshing chats",
+    "toast.busy": "I.R. is answering — the reply will appear in the chat even if you close the window",
+  },
+};
+
+function i18nLang() {
+  return localStorage.getItem("ravenLang") || "ru";
+}
+
+/* t(key, params): словарь только для не-русских языков; для "ru" возвращаем
+   запасной русский текст (или ключ-не-найдено — значит, строку забыли
+   обернуть в data-i18n, и это видно сразу). */
+function t(key, params, ruFallback) {
+  if (i18nLang() === "en" && I18N.en[key] !== undefined) {
+    let s = I18N.en[key];
+    for (const [k, v] of Object.entries(params || {})) {
+      s = s.split("{" + k + "}").join(String(v));
+    }
+    return s;
+  }
+  let s = ruFallback !== undefined ? ruFallback : I18N.en[key];
+  for (const [k, v] of Object.entries(params || {})) {
+    s = String(s).split("{" + k + "}").join(String(v));
+  }
+  return s;
+}
+
+function applyI18n(root) {
+  root = root || document;
+  const dict = I18N[i18nLang()] || null;
+  // Оригинал (русский) кэшируется при первом проходе: возврат на "ru" должен
+  // восстанавливать исходный текст, а не оставлять английский навсегда.
+  root.querySelectorAll("[data-i18n]").forEach((el) => {
+    if (el.dataset.i18nOrig === undefined) el.dataset.i18nOrig = el.textContent;
+    const v = dict ? dict[el.dataset.i18n] : undefined;
+    el.textContent = (v !== undefined) ? v : el.dataset.i18nOrig;
+  });
+  root.querySelectorAll("[data-i18n-ph]").forEach((el) => {
+    if (el.dataset.i18nPhOrig === undefined) el.dataset.i18nPhOrig = el.placeholder;
+    const v = dict ? dict[el.dataset.i18nPh] : undefined;
+    el.placeholder = (v !== undefined) ? v : el.dataset.i18nPhOrig;
+  });
+  root.querySelectorAll("[data-i18n-title]").forEach((el) => {
+    if (el.dataset.i18nTitleOrig === undefined) el.dataset.i18nTitleOrig = el.title;
+    const v = dict ? dict[el.dataset.i18nTitle] : undefined;
+    el.title = (v !== undefined) ? v : el.dataset.i18nTitleOrig;
+  });
+}
+
+function setLang(lang) {
+  localStorage.setItem("ravenLang", lang);
+  applyI18n();
+  document.documentElement.lang = lang;
+  if (typeof updateBrainChip === "function") {
+    try { updateBrainChip(); } catch (e) {}
+  }
+  if (typeof setComposerMode === "function") {
+    try { setComposerMode(!!document.getElementById("btnStop") &&
+          !document.getElementById("btnStop").classList.contains("hidden")); } catch (e) {}
+  }
+}
+
+applyI18n();
+document.documentElement.lang = i18nLang();

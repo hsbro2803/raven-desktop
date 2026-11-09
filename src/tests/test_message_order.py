@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from time import sleep as _real_sleep
 
 import db
+import tasks
 
 
 class _FrozenTime:
@@ -109,6 +110,10 @@ def test_regenerate_не_съедает_вопрос(env, llama, monkeypatch):
     with frozen_db_clock(monkeypatch):          # вопрос и ответ — одна метка
         code, body, _ = api_chat(env, cid, "сколько будет 2+2")
     assert code == 200, body
+    # фоновая задача автозаголовка из этого же ответа живёт в пуле: если не
+    # дождаться её, она заберёт следующий скриптовый ответ модели, и тест
+    # начнёт проверять не regenerate, а гонку за слот (флакало под нагрузкой)
+    tasks.drain(5.0)
     before = env.store.get_messages(cid)
     assert [m["role"] for m in before] == ["user", "assistant"], before
     assert before[0]["created_at"] == before[1]["created_at"], \

@@ -1,0 +1,8 @@
+# Строгая целевая линия Raven: только реальные ошибки (синтаксис, pyflakes),
+# без стилистического шума — кодовая база живёт со своим стилем.
+line-length = 110
+target-version = "py310"
+exclude = ["src/vendor", "src/tools/archive", ".venv-train", "_build", "app", "build", "dist"]
+
+[lint]
+select = ["E9", "F"]

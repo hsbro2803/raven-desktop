@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """E2E волны 12 «рутины»: диктофон (TTS→STT→саммари→память) и брифинг."""
 import json
-import time
 import urllib.request
 
 BASE = "http://127.0.0.1:8767"

@@ -36,7 +36,12 @@ function recordUtterance(opts = {}) {
     const chunks = [];
     let spoke = false, silenceMs = 0, manualStop = false;
     const started = performance.now();
-    state.voiceStopFn = () => { manualStop = true; };
+    const stopFn = () => { manualStop = true; };
+    // один и тот же стоп для 🎤/🎧 (voiceStopFn) и спящего режима
+    // (wakeStopFn): раньше wakeStopFn никогда не назначался, и выключение 🌙
+    // не останавливало текущую запись — микрофон слушал ещё до 9 секунд
+    state.voiceStopFn = stopFn;
+    state.wakeStopFn = stopFn;
     proc.onaudioprocess = (e) => {
       const d = e.inputBuffer.getChannelData(0);
       chunks.push(new Float32Array(d));
@@ -47,13 +52,19 @@ function recordUtterance(opts = {}) {
       else if (spoke) silenceMs += (4096 / 16000) * 1000;
     };
     src.connect(proc);
-    proc.connect(ctx.destination);
+    // ScriptProcessor работает только с выходным соединением; гейн 0 глушит
+    // мониторинг — иначе микрофон звучит в колонках (риск самозахвата)
+    const mute = ctx.createGain();
+    mute.gain.value = 0;
+    proc.connect(mute);
+    mute.connect(ctx.destination);
     state.recording = true;
     topAvatar.setState("listening");
 
     const finish = async () => {
       state.recording = false;
       state.voiceStopFn = null;
+      state.wakeStopFn = null;
       try {
         proc.disconnect();
         stream.getTracks().forEach((t) => t.stop());
@@ -68,7 +79,9 @@ function recordUtterance(opts = {}) {
         const r = await fetch(opts.endpoint || "/api/stt", {
           method: "POST",
           headers: Object.assign(
-            { "Content-Type": "application/octet-stream" }, opts.headers || {}),
+            { "Content-Type": "application/octet-stream" },
+            opts.headers || {},
+            lanKey() ? { "X-Raven-Key": lanKey() } : {}),
           body: encodeWav(pcm),
         });
         const d2 = await r.json();
@@ -139,7 +152,9 @@ async function voiceLoopRun() {
     state.ttsDone = new Promise((r) => { state._ttsResolve = r; });
     await send(cmd || res.text);
     if (!state.voiceLoop) break;
-    try { await state.ttsDone; } catch (e) {}
+    // страховка от вечного ожидания: любой несработавший путь резолва
+    // (пустой ответ, ошибка TTS) не должен останавливать цикл навсегда
+    try { await Promise.race([state.ttsDone, new Promise((r) => setTimeout(r, 90000))]); } catch (e) {}
   }
   state.voiceLoop = false;
   $("btnVoice").classList.remove("on");
@@ -186,12 +201,14 @@ async function wakeAlwaysRun() {
     if (cmd) {
       state.ttsDone = new Promise((r) => { state._ttsResolve = r; });
       await send(cmd);
-      try { await state.ttsDone; } catch (e) {}
+      try { await Promise.race([state.ttsDone, new Promise((r) => setTimeout(r, 90000))]); } catch (e) {}
     } else {
       showToast("Слушаю, хозяин.", "🦅");
     }
   }
 }
+
+$("btnWake").onclick = toggleWakeAlways;
 
 function toggleWakeAlways() {
   state.wakeAlways = !state.wakeAlways;
@@ -205,4 +222,27 @@ function toggleWakeAlways() {
   if (window.__onWakeToggle) {
     try { window.__onWakeToggle(state.wakeAlways); } catch (e) {}
   }
+}
+
+/* ---------- привязки кнопок и восстановление режима при старте ---------- */
+/* Этот файл грузится ПОСЛЕ app.js: state.wakeAlways здесь уже определён,
+   поэтому восстановление спящего режима живёт здесь, а не в app.js. */
+(function bindVoiceButtons() {
+  const mic = $("btnMic");
+  if (mic) mic.onclick = () => toggleMic().catch((e) => {
+    $("composerMeta").textContent = "Микрофон: " + (e.message || e);
+  });
+  const voice = $("btnVoice");
+  if (voice) voice.onclick = () => toggleVoice();
+})();
+
+if (state.wakeAlways) {
+  setTimeout(() => {
+    if (!state.wakeAlways) return;
+    $("btnWake").classList.add("on");
+    wakeAlwaysRun();
+    fetch("/api/wake_state", { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ on: true }) }).catch(() => {});
+  }, 3000);
 }

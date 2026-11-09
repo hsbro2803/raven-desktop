@@ -215,7 +215,6 @@ class STT:
 
     @staticmethod
     def _recv_all(sock, n):
-        import socket as _socket
         buf = b""
         while len(buf) < n:
             chunk = sock.recv(n - len(buf))
@@ -340,7 +339,6 @@ class AsrWorker:
         raise RuntimeError("ASR-воркер не поднялся")
 
     def transcribe(self, wav_path: Path, language: str = "ru") -> dict:
-        import socket as _socket
         import struct
         if not self.ok:
             raise RuntimeError("GigaAM недоступен")

@@ -25,8 +25,15 @@ CLASSIFIER_SYSTEM = (
 
 
 def chat_stream_openrouter(messages, api_key, model, temperature, top_p, n_predict,
-                           on_token, cancel_event, tools=None):
-    """Стриминг через OpenRouter. Тот же контракт, что LlamaManager.chat_stream."""
+                           on_token, cancel_event, tools=None, base_url=""):
+    """Стриминг через облачного провайдера (OpenAI-совместимый API).
+
+    base_url — адрес /v1/chat/completions. Пусто = OpenRouter. Любой другой
+    провайдер (DeepSeek, локальный шлюз) подставляет свой адрес: у них тот
+    же контракт, меняются только домен и имя модели."""
+    endpoint = (base_url or OPENROUTER_URL).rstrip("/")
+    if not endpoint.endswith("/chat/completions"):
+        endpoint = endpoint + "/chat/completions"
     body = {
         "model": model,
         "messages": messages,
@@ -40,7 +47,7 @@ def chat_stream_openrouter(messages, api_key, model, temperature, top_p, n_predi
         body["tool_choice"] = "auto"
     payload = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
-        OPENROUTER_URL,
+        endpoint,
         data=payload,
         headers={
             "Content-Type": "application/json",

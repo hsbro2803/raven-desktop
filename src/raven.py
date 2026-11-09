@@ -5,6 +5,7 @@
 инференс через llama-server (CUDA, запасной Vulkan/CPU).
 """
 import argparse
+import json
 import logging
 from logging.handlers import RotatingFileHandler
 import os
@@ -21,7 +22,7 @@ from db import Store
 from llama_mgr import LlamaManager, CREATE_NO_WINDOW
 
 APP_NAME = "Raven"
-VERSION = "1.0.0"
+VERSION = "1.36.1"
 BACKEND_PORT = 8767
 LLAMA_PORT = 8768
 
@@ -86,8 +87,37 @@ def open_window(url: str, profile_dir: Path):
 _native = {"win": None, "started": False}
 
 
+def _find_raven_windows():
+    """Все окна с заголовком 'Raven', отсортированы по площади (убыв.).
+
+    FindWindowW возвращает ПЕРВОЕ попавшееся окно — у Raven их несколько
+    (главное + невидимые помощники WebView2/трея 136×39), и показывалось
+    вспомогательное, а главное оставалось скрытым («не запускается»).
+    """
+    import ctypes
+
+    user32 = ctypes.windll.user32
+    out = []
+    EnumProc = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)
+
+    def _cb(hwnd, _lparam):
+        buf = ctypes.create_unicode_buffer(256)
+        user32.GetWindowTextW(hwnd, buf, 256)
+        if buf.value == "Raven":
+            import ctypes.wintypes as wt
+            rect = wt.RECT()
+            user32.GetWindowRect(hwnd, ctypes.byref(rect))
+            area = max(0, (rect.right - rect.left) * (rect.bottom - rect.top))
+            out.append((area, hwnd))
+        return 1
+
+    user32.EnumWindows(EnumProc(_cb), None)
+    out.sort(reverse=True)
+    return [hwnd for _area, hwnd in out]
+
+
 def _show_native_or_find() -> bool:
-    """Показать окно Raven: своё pywebview-окно или чужое по заголовку."""
+    """Показать окно Raven: своё pywebview-окно или главное по заголовку."""
     w = _native.get("win")
     if w is not None:
         try:
@@ -98,14 +128,33 @@ def _show_native_or_find() -> bool:
     try:
         import ctypes
         user32 = ctypes.windll.user32
-        hwnd = user32.FindWindowW(None, "Raven")
-        if hwnd:
-            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        for hwnd in _find_raven_windows():
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE (показывает и скрытые)
             user32.SetForegroundWindow(hwnd)
             return True
     except Exception:
         pass
     return False
+
+
+class _WindowApi:
+    """Мост window.pywebview.api — функции оконного процесса (нативные
+    диалоги с владельцем-окном). Объект окна ставит create_native_window."""
+
+    win = None
+
+    def pick_folder(self):
+        """Нативный диалог «Выбор папки»; владелец — окно Raven."""
+        try:
+            from folderpick import pick_folder
+            hwnd = None
+            try:
+                hwnd = int(_WindowApi.win.native.Handle)
+            except Exception:
+                pass
+            return pick_folder(hwnd) or ""
+        except Exception:
+            return ""
 
 
 def create_native_window(url: str):
@@ -122,7 +171,8 @@ def create_native_window(url: str):
 
     w = webview.create_window(
         "Raven", url, width=1280, height=860,
-        background_color="#0A0A0B")
+        background_color="#0A0A0B", js_api=_WindowApi())
+    _WindowApi.win = w
 
     def _on_closing():
         # ✕ → прячем окно (приложение живёт в трее)
@@ -139,6 +189,43 @@ def create_native_window(url: str):
     _native["win"] = w
     _native["started"] = True
     return w
+
+
+def _pid_alive(pid, expect_name=None):
+    """Жив ли НАШ процесс: OpenProcess + STILL_ACTIVE + имя образа.
+
+    Три грабли, на которые наступали: (1) после taskkill процесс-объект
+    держится, пока не закрыты чужие хэндлы; (2) STILL_ACTIVE (259) — только
+    пока процесс реально не завершился; (3) PID переиспользуется Windows —
+    под локом мог оказаться чужой процесс. Поэтому для лока проверяем ещё
+    и имя образа (expect_name='Raven.exe')."""
+    if not pid:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes as wt
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED
+        if not h:
+            return False
+        try:
+            code = wt.DWORD()
+            if not k.GetExitCodeProcess(h, ctypes.byref(code)):
+                return False
+            if code.value != 259:  # STILL_ACTIVE
+                return False
+            if expect_name:
+                size = wt.DWORD(512)
+                buf = ctypes.create_unicode_buffer(512)
+                if not k.QueryFullProcessImageNameW(h, 0, buf,
+                                                    ctypes.byref(size)):
+                    return False
+                return buf.value.lower().endswith(expect_name.lower())
+            return True
+        finally:
+            k.CloseHandle(h)
+    except Exception:
+        return False
 
 
 def main():
@@ -176,7 +263,6 @@ def main():
     if args.window:
         # процесс-окно: здесь .NET (pywebview), поэтому окно вынесено из
         # основного процесса — ctranslate2/CUDA с ним не уживаются
-        import urllib.parse as _up
         base = args.window.rstrip("/")
         try:
             import webview
@@ -214,7 +300,8 @@ def main():
     log.info("%s v%s запуск, база: %s", APP_NAME, VERSION, root)
 
     store = Store(data_dir)
-    llama = LlamaManager(root / "llama", root / "models", port=LLAMA_PORT)
+    llama = LlamaManager(root / "llama", root / "models", port=LLAMA_PORT,
+                         log_dir=data_dir)
 
     state = {
         "version": VERSION,
@@ -229,14 +316,36 @@ def main():
     # backend, поэтому определяем их здесь, а не по setdefault в трёх местах
     backend.gen_state_fill(state)
 
-    # единый экземпляр: если Raven уже жив на одном из портов — открываем окно
+    # единый экземпляр — два барьера:
+    # 1) лок-файл с PID: ловит и «ещё грузится» (сокет не поднят, а мозг
+    #    уже жрёт память — второй инстанс плодил бы дубликат), и
+    #    «висит, но не отвечает» (занятый слот держал HTTP-пробу).
+    # 2) HTTP-проба портов — страховка при утерянном/битом локе.
     import urllib.request
+
+    lock_path = data_dir / "raven.lock"
+    try:
+        if lock_path.is_file():
+            raw = json.loads(lock_path.read_text("utf-8"))
+            if _pid_alive(raw.get("pid"), expect_name="Raven.exe"):
+                log.info("экземпляр уже жив (pid %s, порт %s) — "
+                         "показываю окно вместо дубля",
+                         raw.get("pid"), raw.get("port"))
+                if not args.no_window and not _show_native_or_find():
+                    port0 = int(raw.get("port") or 8767)
+                    open_window(f"http://127.0.0.1:{port0}/",
+                                data_dir / "edge-profile")
+                return
+    except Exception as e:
+        log.debug("лок-файл не прочитался (%s) — считаю инстанс свободным", e)
     for probe_port in range(8767, 8777):
         try:
             with urllib.request.urlopen(
                     f"http://127.0.0.1:{probe_port}/api/status", timeout=1) as r:
                 if r.status == 200:
-                    log.info("экземпляр уже запущен на %s — открываю окно", probe_port)
+                    log.info("экземпляр уже запущен на %s%s",
+                                             probe_port,
+                                             "" if args.no_window else " — открываю окно")
                     if not args.no_window:
                         if not _show_native_or_find():
                             open_window(f"http://127.0.0.1:{probe_port}/",
@@ -246,10 +355,16 @@ def main():
             continue
 
     args.port = backend.find_free_port(8767)
+    try:
+        lock_path.write_text(json.dumps({"pid": os.getpid(),
+                                         "port": args.port}), "utf-8")
+    except Exception as e:
+        log.debug("лок-файл не записался: %s", e)
     ui_dir = Path(__file__).resolve().parent / "ui"
+    # serve() сам поднимает поток serve_forever и умеет перепривязывать
+    # сокет на лету (LAN-режим) — raven.py только держит жизненный цикл
     httpd, knowledge, vision, tg_service, mcp = backend.serve(
         ui_dir, store, llama, state, data_dir, root, port=args.port)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
     log.info("бэкенд: http://127.0.0.1:%s", args.port)
 
     url = f"http://127.0.0.1:{args.port}/"
@@ -350,7 +465,6 @@ def main():
     def _hotkey_loop():
         try:
             import ctypes
-            import ctypes.wintypes as wt
         except Exception:
             return
         try:
@@ -364,11 +478,7 @@ def main():
             while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
                 if msg.message == 0x0312:  # WM_HOTKEY
                     try:
-                        hwnd = user32.FindWindowW(None, "Raven")
-                        if hwnd:
-                            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-                            user32.SetForegroundWindow(hwnd)
-                        else:
+                        if not _show_native_or_find():
                             open_window(f"http://127.0.0.1:{args.port}/",
                                         data_dir / "edge-profile")
                     except Exception:
@@ -433,7 +543,16 @@ def main():
             mcp.stop_all()
         except Exception:
             pass
-        httpd.shutdown()
+        # при live-rebind актуальный сервер живёт в state["httpd"]
+        srv = state.get("httpd") or httpd
+        try:
+            srv.shutdown()
+        except Exception:
+            pass
+        try:
+            srv.server_close()
+        except Exception:
+            pass
         try:
             store.close()
         except Exception:

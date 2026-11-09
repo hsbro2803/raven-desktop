@@ -184,9 +184,12 @@ def test_в_коде_не_осталось_колонок_прошлой_схе�
 def test_живая_схема_напоминаний_используется():
     """
     Обратная сторона предыдущего теста: новые колонки должны реально читаться,
-    иначе брифинг молча вернётся к пустым датам.
+    иначе брифинг молча вернётся к пустым датам. Брифинг живёт в raven_utils
+    (после выделения модулей) — сканируем весь код проекта.
     """
-    text = (MODULE_ROOT / "backend.py").read_text(encoding="utf-8")
+    modules = ["backend.py", "raven_utils.py", "prompts.py", "gen_slot.py"]
+    text = chr(10).join(
+        (MODULE_ROOT / m).read_text(encoding="utf-8") for m in modules)
     for live in ('r["at"]', 'r.get("every")', 'r.get("fired")'):
         assert live in text, f"живая колонка пропала из брифинга: {live}"
 
@@ -197,7 +200,9 @@ def test_стиль_общения_собирается_в_одном_месте
     порогах; одна из копий читала settings["_style_verb"], которой не
     существует. Держим единственную реализацию.
     """
-    text = (MODULE_ROOT / "backend.py").read_text(encoding="utf-8")
+    modules = ["backend.py", "raven_utils.py", "prompts.py", "gen_slot.py"]
+    text = chr(10).join(
+        (MODULE_ROOT / m).read_text(encoding="utf-8") for m in modules)
     definitions = re.findall(r"def _style_directive\(", text)
     assert len(definitions) == 1, f"реализаций стиля: {len(definitions)}"
     calls = re.findall(r"_style_directive\(", text)

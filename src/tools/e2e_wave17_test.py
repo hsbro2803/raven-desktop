@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """E2E волны 17 «файлы и проекты»: прикрепление, drag&drop-путь, папка проекта."""
 import json
-import time
 import urllib.request
 
 BASE = "http://127.0.0.1:8767"

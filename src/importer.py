@@ -7,9 +7,6 @@
   RAVEN OS: raven_knowledge.json — {"facts":[{text, kind, conf, hits}]}
 Автоопределение по структуре.
 """
-import time
-
-
 def _chatgpt_walk(conv):
     """Извлекает цепочку сообщений из дерева mapping (снизу вверх по parent)."""
     mapping = conv.get("mapping") or {}
@@ -46,6 +43,12 @@ def parse_any(data):
                               "hits": int(f.get("hits") or 1)})
         return "ravenos", [], facts
 
+    if isinstance(data, dict) and isinstance(data.get("messages"), list)             and data.get("messages")             and all(isinstance(m, dict) and "date" in m
+                    for m in data["messages"][:3]):
+        tg = parse_telegram(data)
+        if tg:
+            return "telegram", tg, []
+
     if isinstance(data, list) and data:
         first = data[0]
         if isinstance(first, dict) and "mapping" in first:
@@ -76,6 +79,87 @@ def parse_any(data):
     return "unknown", [], []
 
 
+def _tg_text(text) -> str:
+    """text в Telegram-экспорте — строка ИЛИ массив строк/сущностей."""
+    if isinstance(text, str):
+        return text.strip()
+    if isinstance(text, list):
+        parts = []
+        for item in text:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                parts.append(item.get("text", ""))
+        return "".join(parts).strip()
+    return ""
+
+
+def parse_telegram(data):
+    """
+    Telegram Desktop export (result.json): {"name": ..., "messages":
+    [{"type": "message", "date": ..., "from"/"actor": ..., "text": ...}]}.
+    Свои сообщения ("out": true) → user, чужие → assistant: Raven сможет
+    продолжать переписку от лица владельца. Возвращает список диалогов
+    или [] (формат не тот).
+    """
+    messages = data.get("messages") if isinstance(data, dict) else None
+    if not isinstance(messages, list) or not messages:
+        return []
+    if not all(isinstance(m, dict) and ("date" in m) for m in messages[:5]):
+        return []
+    convs = []
+    chat_name = str(data.get("name") or "Telegram чат")[:70]
+    chain = []
+    for m in messages:
+        if m.get("type") != "message":
+            continue
+        text = _tg_text(m.get("text"))
+        if not text:
+            continue
+        role = "user" if m.get("out") else "assistant"
+        author = str(m.get("from") or m.get("actor") or "")
+        chain.append({"role": role, "content": text, "author": author,
+                      "date": m.get("date", "")})
+    if len(chain) >= 2:
+        convs.append({"title": chat_name, "messages": chain})
+    return convs
+
+
+def _bookmark_tree(node, lines, depth):
+    t = node.get("type")
+    name = (node.get("name") or "").strip()
+    if t == "url":
+        lines.append("  " * depth + f"- [{name or 'ссылка'}]({node.get('url', '')})")
+    for ch in node.get("children") or []:
+        if ch.get("type") == "folder":
+            lines.append("  " * depth + "- **" + (ch.get("name") or "папка") + "**")
+            _bookmark_tree(ch, lines, depth + 1)
+        else:
+            _bookmark_tree(ch, lines, depth)
+
+
+def parse_bookmarks(data):
+    """
+    Chrome/Edge bookmarks JSON ({"roots": {...}}) → документы для знаний:
+    по одному markdown-обзору на корневую папку. Firefox экспортирует HTML —
+    тот формат не поддержан (честно не распознаём).
+    """
+    docs = []
+    roots = data.get("roots") if isinstance(data, dict) else None
+    if not isinstance(roots, dict):
+        return docs
+    for root_name, node in roots.items():
+        if not isinstance(node, dict):
+            continue
+        lines = ["# Закладки: " + (node.get("name") or root_name), ""]
+        _bookmark_tree(node, lines, 0)
+        text = chr(10).join(lines).strip()
+        if len(text) > 40:
+            docs.append({"name": ("[bookmarks] " + (node.get("name") or root_name))[:120],
+                         "markdown": text})
+    return docs
+
+
 def import_conversations(store, source, convs, limit=500):
     """Создаёт диалоги с пометкой источника. Возвращает (диалогов, сообщений)."""
     n_conv = n_msg = 0
@@ -84,7 +168,6 @@ def import_conversations(store, source, convs, limit=500):
             continue
         title = f"[{source}] {conv['title']}"
         c = store.create_conversation(title[:70])
-        c_created = time.time()
         for i, m in enumerate(conv["messages"]):
             store.add_message(c["id"], m["role"], m["content"])
             n_msg += 1

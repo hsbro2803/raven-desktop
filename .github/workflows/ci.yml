@@ -1,0 +1,31 @@
+# CI Raven Desktop: линтер + тесты на каждом пуше/PR.
+# Окно Windows — не украшение: часть тестов поднимает живой HTTP-бэкенд
+# с настоящим SQLite (WAL) и проверяет WinAPI-зависимую логику путей.
+name: ci
+
+on:
+  push:
+    paths: ["src/**", "ruff.toml", ".github/workflows/ci.yml"]
+  pull_request:
+    paths: ["src/**", "ruff.toml", ".github/workflows/ci.yml"]
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Установить инструменты
+        run: pip install ruff pytest
+
+      - name: Линт (ошибки и pyflakes)
+        run: python -m ruff check src
+
+      - name: Тесты (живой бэкенд с подставным мозгом)
+        run: |
+          cd src
+          python -m pytest tests -q

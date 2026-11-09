@@ -25,7 +25,7 @@ def chat(cid, text):
         BASE + "/api/chat",
         data=json.dumps({"conversation_id": cid, "content": text}).encode("utf-8"),
         headers={"Content-Type": "application/json"}, method="POST")
-    tools, done, err = [], None, None
+    done, err = None, None
     with urllib.request.urlopen(req, timeout=600) as r:
         buf = b""
         while True:
