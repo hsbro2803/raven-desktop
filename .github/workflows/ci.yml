@@ -39,5 +39,9 @@ jobs:
           cd src
           python -m pytest tests -q
 
-      - name: Гонки рендера (изолированный бэкенд + системный Edge)
-        run: python src/tools/ui_e2e_races.py
+      - name: Гонки рендера (изолированный бэкенд + Playwright Chromium)
+        env:
+          RAVEN_RACES_BROWSER: ""   # пусто = бандл Chromium, не системный Edge
+        run: |
+          python -m playwright install chromium
+          python src/tools/ui_e2e_races.py

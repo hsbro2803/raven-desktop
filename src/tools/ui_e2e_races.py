@@ -23,6 +23,7 @@ VRAM не занимается, база владельца не трогает�
     python src/tools/ui_e2e_races.py
 """
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -201,7 +202,11 @@ def main():
 
     try:
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(channel="msedge", headless=True)
+            # локально — системный Edge; на CI — бандл Chromium
+            # (RAVEN_RACES_BROWSER="" ): детерминированная версия браузера
+            browser = pw.chromium.launch(
+                channel=os.environ.get("RAVEN_RACES_BROWSER") or None,
+                headless=True)
             page = browser.new_page(viewport={"width": 1280, "height": 860})
             errors = []
             page.on("pageerror", lambda e: errors.append(str(e)[:150]))
