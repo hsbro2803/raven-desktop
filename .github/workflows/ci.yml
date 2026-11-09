@@ -25,7 +25,11 @@ jobs:
             requirements-dev.txt
 
       - name: Установить инструменты
-        run: pip install ruff pytest playwright
+        # openpyxl/docx/reportlab/numpy/pypdf — лёгкие необязательные
+        # зависимости docmaker/beats/OCR-тестов (в бандл не входят,
+        # но тесты их импортируют); тяжёлый ML-стек сюда не входит
+        run: pip install ruff pytest playwright pypdf numpy openpyxl
+             python-docx reportlab
 
       - name: Линт (ошибки и pyflakes)
         run: python -m ruff check src

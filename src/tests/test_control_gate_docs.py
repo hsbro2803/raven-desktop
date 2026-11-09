@@ -18,6 +18,12 @@ import site_watch  # noqa: E402
 
 
 # ---------- контрольный набор ----------
+# fresh_check сверяется с ДАТАСЕТОМ из app/data (личные данные, в git не
+# попадают): без него тест честно пропускается, а не падает — это норма
+# для чистого checkout (CI).
+@pytest.mark.skipif(not cs.DATASET.exists(),
+                    reason="нет app/data/v15_train.jsonl (личные данные "
+                           "вне git) — свежесть проверяется локально")
 def test_control_50_fresh():
     assert len(cs.CONTROL_PROBES) == 50
     cats = {p["cat"] for p in cs.CONTROL_PROBES}
