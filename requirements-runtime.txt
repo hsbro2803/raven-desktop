@@ -15,5 +15,13 @@ pystray          # иконка в трее
 Pillow           # картинка трея (PIL)
 pywebview        # нативное окно (опционально: без него — Edge --app)
 
+# --- необязательные: фича молча деградирует без своей библиотеки ---
+psutil           # vram.py: различение python-воркеров по cmdline (без неё
+                 # воркеры обезличены, всё остальное работает)
+openpyxl         # docmaker: .xlsx (артефакт «таблица»)
+python-docx      # docmaker: .docx
+reportlab        # docmaker: .pdf
+pandas           # плагин analyze_table (CSV/TSV/XLSX)
+
 # Для дообучения I.R. V14 — отдельное окружение .venv-train (torch,
 # transformers, peft, unsloth, sherpa_onnx), сюда не входит.
