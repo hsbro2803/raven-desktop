@@ -202,11 +202,11 @@ def main():
 
     try:
         with sync_playwright() as pw:
-            # локально — системный Edge; на CI — бандл Chromium
-            # (RAVEN_RACES_BROWSER="" ): детерминированная версия браузера
+            # локально — системный Edge (по умолчанию); на CI — бандл
+            # Chromium (RAVEN_RACES_BROWSER=""): детерминированная версия
             browser = pw.chromium.launch(
-                channel=os.environ.get("RAVEN_RACES_BROWSER") or None,
-                headless=True)
+                channel=os.environ.get("RAVEN_RACES_BROWSER", "msedge")
+                or None, headless=True)
             page = browser.new_page(viewport={"width": 1280, "height": 860})
             errors = []
             page.on("pageerror", lambda e: errors.append(str(e)[:150]))
@@ -297,8 +297,12 @@ def main():
 
             # --- 2. перекрытие лент: быстрый клик А→Б ----------------------
             env.slow.arm("/api/conversations/%s/messages" % ids["A"], 3.0)
-            row(ids["A"]).click()
-            page.wait_for_timeout(300)
+            # детерминированный полёт: кликаем Б сразу после СТАРТА запроса
+            # А (ответ сервер задержал на 3с) — не по настенным часам
+            with page.expect_request(
+                    lambda r: f"/api/conversations/{ids['A']}/messages"
+                              in r.url, timeout=10000):
+                row(ids["A"]).click()
             # полёт доказан: ответ А ещё не отрисован
             check("лента А ещё в полёте перед кликом Б", not page.evaluate(
                 "document.body.innerText.includes('маркер-ответ-А')"))
@@ -315,8 +319,10 @@ def main():
             settle("state.currentId === '%s' && "
                    "state.settings.project_dir === ''" % ids["G"])
             env.slow.arm("/api/project", 2.5)
-            row(ids["P"]).click()           # POST улетел и «задумался»
-            page.wait_for_timeout(300)
+            with page.expect_request(
+                    lambda r: r.url.endswith("/api/project")
+                              and r.method == "POST", timeout=10000):
+                row(ids["P"]).click()       # POST улетел и «задумался»
             check("проект ещё в полёте перед обратным кликом", page.evaluate(
                 "state.settings.project_dir === '' && "
                 "document.querySelectorAll('.ws-item.active').length === 0"))
