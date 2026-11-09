@@ -47,6 +47,16 @@ build/
 dist/
 *.spec
 
+# --- мусор в app/: бэкапы сборки, порты воркеров, логи, веса 3D ---
+#  (обычно покрыто правилом app/ выше; явные паттерны — чтобы мусор
+#  не уехал в git, если когда-нибудь ослабим правило каталога)
+*.bak-*
+*.port
+app/musicgen/
+app/triposr/
+app/llama_server.log
+app/stt_worker_stdout.log
+
 # --- Python ---
 .venv/
 .venv-*/
