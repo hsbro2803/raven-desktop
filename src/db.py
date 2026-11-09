@@ -204,6 +204,12 @@ DEFAULT_SETTINGS = {
     "backup_enabled": False,
     "backup_days": 7,
     "backup_dir": "",                       # следить за папками (через ;); новый файл — тост
+    # ---- волна 20: облачный бэкап (WebDAV: Яндекс.Диск, Nextcloud…) ----
+    "webdav_enabled": False,                # раз в сутки загружать ZIP в облако
+    "webdav_url": "https://webdav.yandex.ru",
+    "webdav_folder": "/Raven-бэкап/",       # папка на сервере
+    "webdav_token": "",                     # OAuth-токен (секрет — DPAPI)
+    "webdav_keep": 10,                      # сколько последних ZIP хранить
     # ---- волна 14: нативное окно (RavenWindow.exe) ----
     "native_window": True,
     # ---- волна 16: русская речь ----

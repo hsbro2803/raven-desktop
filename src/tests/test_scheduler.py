@@ -6,11 +6,43 @@
 """
 import time
 
+import pytest
+
 import scheduler
 from db import Store
 
 
-def test_брифинг_по_расписанию_один_раз_в_сутки(tmp_path):
+@pytest.fixture()
+def fake_clock(monkeypatch):
+    """Фиксированные «полдень 15.06.2026»: рутины «раз в сутки» перестают
+    зависеть от реальных часов. Раньше тест со сроком «00:01» падал, если
+    попадал в окно 00:00:00–00:01:00 реальных суток (срок «сегодня в 00:01»
+    ещё «не наступил») — на CI такое ловится раз в тысячи прогонов."""
+    ts = time.mktime((2026, 6, 15, 12, 0, 0, 0, 0, -1))
+
+    class FakeTime:
+        @staticmethod
+        def time():
+            return ts
+
+        @staticmethod
+        def localtime(secs=None):
+            return time.localtime(ts if secs is None else secs)
+
+        @staticmethod
+        def mktime(t):
+            return time.mktime(t)
+
+        @staticmethod
+        def strftime(fmt, t=None):
+            return time.strftime(fmt, t) if t is not None \
+                else time.strftime(fmt)
+
+    monkeypatch.setattr(scheduler, "time", FakeTime)
+    return ts
+
+
+def test_брифинг_по_расписанию_один_раз_в_сутки(tmp_path, fake_clock):
     store = Store(tmp_path / "data")
 
     class FakeLlama:

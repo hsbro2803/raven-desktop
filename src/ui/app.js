@@ -2686,6 +2686,11 @@ async function openSettings() {
   }).catch(() => {});
   $("stBackupDays").value = String(cfg.backup_days || 7);
   $("stBackupDir").value = cfg.backup_dir || "";
+  $("stWebdavEn").checked = !!cfg.webdav_enabled;
+  $("stWebdavUrl").value = cfg.webdav_url || "https://webdav.yandex.ru";
+  $("stWebdavFolder").value = cfg.webdav_folder || "/Raven-бэкап/";
+  $("stWebdavKeep").value = String(cfg.webdav_keep || 10);
+  $("stWebdavToken").value = cfg.webdav_token || "";
   $("stKeepThoughts").checked =
     localStorage.getItem("ravenKeepThoughts") === "1";
   $("stBackupEn").checked = !!cfg.backup_enabled;
@@ -2768,9 +2773,10 @@ $("btnSaveSettings").onclick = async () => {
       backup_enabled: $("stBackupEn").checked,
       backup_days: Math.max(1, +$("stBackupDays").value || 7),
       backup_dir: $("stBackupDir").value.trim(),
-      backup_enabled: $("stBackupEn").checked,
-      backup_days: Math.max(1, +$("stBackupDays").value || 7),
-      backup_dir: $("stBackupDir").value.trim(),
+      webdav_enabled: $("stWebdavEn").checked,
+      webdav_url: $("stWebdavUrl").value.trim(),
+      webdav_folder: $("stWebdavFolder").value.trim() || "/Raven-бэкап/",
+      webdav_keep: Math.max(1, +$("stWebdavKeep").value || 10),
     },
   };
   const kv = $("stKey").value.trim();
@@ -2781,6 +2787,10 @@ $("btnSaveSettings").onclick = async () => {
   const tg = $("stTgToken").value.trim();
   if (tg.includes("••••")) { /* оставляем хранившийся токен */ }
   else payload.settings.tg_token = tg;
+  // OAuth-токен WebDAV — тот же контракт секретов, что и у бота
+  const wdt = $("stWebdavToken").value.trim();
+  if (wdt.includes("••••")) { /* оставляем хранившийся токен */ }
+  else payload.settings.webdav_token = wdt;
   const d = await api("/api/settings", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -3378,6 +3388,38 @@ $("stModel").onchange = async () => {
   } catch (err) {
     $("stModelHint").textContent = "Ошибка: " + err.message;
   }
+};
+$("btnWebdavTest").onclick = async () => {
+  const st = $("stWebdavStatus");
+  st.textContent = "Соединяюсь с облаком…";
+  try {
+    const r = await api("/api/webdav/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    st.textContent = r.ok
+      ? `Связь есть: папка готова, ZIP'ов в ней ${r.zips}`
+      : "Не связался: " + (r.error || "неизвестная ошибка");
+  } catch (err) { st.textContent = "Ошибка: " + err.message; }
+};
+$("btnWebdavNow").onclick = async () => {
+  const st = $("stWebdavStatus");
+  st.textContent = "Собираю ZIP и выгружаю… (может занять минуту)";
+  try {
+    const r = await api("/api/webdav/backup_now", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    if (r.ok) {
+      st.textContent = "Выгружено: " + r.name
+        + (r.removed ? ` (убрано старых: ${r.removed})` : "");
+      showToast("Облачный бэкап: " + r.name, "☁️");
+    } else {
+      st.textContent = "Не выгрузилось: " + (r.error || "неизвестная ошибка");
+    }
+  } catch (err) { st.textContent = "Ошибка: " + err.message; }
 };
 $("stKeepThoughts").onchange = () => {
   localStorage.setItem("ravenKeepThoughts",

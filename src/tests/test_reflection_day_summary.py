@@ -3,11 +3,42 @@
 LLM-судья (самопроверка ответов) и «итоги дня».
 """
 import json
+import time
+
+import pytest
 
 import scheduler
 
 DRAFT = ("Черновик ответа. " * 60).strip()   # > 400 символов
 REVISION = ("Улучшенный финальный ответ. " * 20).strip()
+
+
+@pytest.fixture()
+def fake_clock(monkeypatch):
+    """Фиксированные «полдень 15.06.2026»: срок «00:01» больше не зависит
+    от реальных часов (окно 00:00–00:01 реальных суток делало тест флейком)."""
+    ts = time.mktime((2026, 6, 15, 12, 0, 0, 0, 0, -1))
+
+    class FakeTime:
+        @staticmethod
+        def time():
+            return ts
+
+        @staticmethod
+        def localtime(secs=None):
+            return time.localtime(ts if secs is None else secs)
+
+        @staticmethod
+        def mktime(t):
+            return time.mktime(t)
+
+        @staticmethod
+        def strftime(fmt, t=None):
+            return time.strftime(fmt, t) if t is not None \
+                else time.strftime(fmt)
+
+    monkeypatch.setattr(scheduler, "time", FakeTime)
+    return ts
 
 
 def _chat(env, cid, text):
@@ -67,10 +98,10 @@ def test_reflection_выключенная_не_зовёт_судью(env, llama
     assert not judge_calls, "судья не должен вызываться при выключенной настройке"
 
 
-def test_итоги_дня_один_раз_в_сутки(tmp_path):
+def test_итоги_дня_один_раз_в_сутки(tmp_path, fake_clock):
     import db
     store = db.Store(tmp_path / "data")
-    # 00:01 — всегда в прошлом: срок наступил независимо от времени суток
+    # срок «00:01» проверяется на фиктивных часах (полдень): наступил всегда
     store.save_settings({"day_summary_enabled": True, "day_summary_time": "00:01"})
 
     class FakeLlama:

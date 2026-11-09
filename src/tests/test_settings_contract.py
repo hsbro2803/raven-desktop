@@ -28,7 +28,7 @@ def test_get_отдаёт_все_ключи_настроек(env, api):
 def test_post_сохраняет_все_обычные_ключи(env, api):
     # секреты проверяются отдельно (masked-roundtrip), служебные — не трогаем
     skip = {"openrouter_key", "platform_key", "tg_token", "lan_key",
-            "_exe_hint"}
+            "webdav_token", "_exe_hint"}
     probe = {
         "system_prompt": "тестовый промпт",
         "temperature": 0.77,
@@ -77,6 +77,10 @@ def test_post_сохраняет_все_обычные_ключи(env, api):
         "day_summary_time": "22:30",
         "stt_engine": "gigaam",
         "project_dir": "",
+        "webdav_enabled": True,
+        "webdav_url": "https://webdav.example.ru",
+        "webdav_folder": "/тест-бэкап/",
+        "webdav_keep": 3,
     }
     payload = {k: v for k, v in probe.items() if k not in skip}
     code, text, _ = api("/api/settings", method="POST",
@@ -158,6 +162,9 @@ def test_ui_payload_настроек_содержит_все_редактиру�
         "recall_similar", "self_reflection", "briefing_enabled",
         "briefing_time", "day_summary_enabled", "day_summary_time",
         "stt_model", "sound_ready",
+        # волна 20: облачный бэкап (токен идёт отдельной секретной веткой)
+        "webdav_enabled", "webdav_url", "webdav_folder", "webdav_keep",
+        "webdav_token",
     }
     missing = sorted(editable - payload_keys)
     assert not missing, \

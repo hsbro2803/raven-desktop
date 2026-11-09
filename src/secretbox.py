@@ -18,7 +18,8 @@ log = logging.getLogger("raven.secrets")
 
 PREFIX = "dpapi:"
 # ключи settings.json, которые никогда не должны лежать открытым текстом
-SECRET_KEYS = ("openrouter_key", "platform_key", "tg_token", "lan_key")
+SECRET_KEYS = ("openrouter_key", "platform_key", "tg_token", "lan_key",
+               "webdav_token")
 
 _CRYPTPROTECT_UI_FORBIDDEN = 0x1
 

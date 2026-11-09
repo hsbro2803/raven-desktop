@@ -21,6 +21,7 @@ import plugins_mgr
 import speech as speech_mod
 import tasks
 import tools_def
+import webdav as webdav_mod
 import cloud as cloud_mod
 from raven_protocol import parse_raven_reply
 from gen_slot import (MAX_QUEUE, PLATFORM_WAIT_S, SLOT_WAIT_S,
@@ -451,6 +452,10 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     lkey = (s.get("lan_key") or "").strip()
                     s["lan_key"] = ("••••" + lkey[-4:]) if lkey else ""
                     s["has_lan_key"] = bool(lkey)
+                    # OAuth-токен WebDAV-облака — секрет как остальные
+                    wkey = (s.get("webdav_token") or "").strip()
+                    s["webdav_token"] = ("••••" + wkey[-4:]) if wkey else ""
+                    s["has_webdav_token"] = bool(wkey)
                     return self._json({"settings": s})
                 if path == "/v1/models":
                     if not self._platform_ok():
@@ -1222,6 +1227,10 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     return self._json({"memory": store.add_memory(text)})
                 if path == "/api/settings":
                     return self.route_save_settings()
+                if path == "/api/webdav/test":
+                    return self.route_webdav_test()
+                if path == "/api/webdav/backup_now":
+                    return self.route_webdav_backup_now()
                 if path == "/api/wake_state":
                     body = self._body()
                     on = bool(body.get("on"))
@@ -2001,7 +2010,7 @@ def make_handler(ui_dir: Path, store, llama, state, services):
             # сохранение настроек затирало бы реальный секрет маской
             body = {k: v for k, v in body.items()
                     if not (k in ("openrouter_key", "platform_key", "tg_token",
-                                  "lan_key")
+                                  "lan_key", "webdav_token")
                             and isinstance(v, str) and "••••" in v)}
             new = store.save_settings(body)
             need_restart = (
@@ -2044,8 +2053,52 @@ def make_handler(ui_dir: Path, store, llama, state, services):
             lkey = (out.get("lan_key") or "").strip()
             out["lan_key"] = ("••••" + lkey[-4:]) if lkey else ""
             out["has_lan_key"] = bool(lkey)
+            wkey = (out.get("webdav_token") or "").strip()
+            out["webdav_token"] = ("••••" + wkey[-4:]) if wkey else ""
+            out["has_webdav_token"] = bool(wkey)
             return self._json({"settings": out, "restarting": need_restart,
                                "lan_applied": lan_applied})
+
+        def _webdav_from_settings(self):
+            """Клиент WebDAV из сохранённых настроек (токен уже расшифрован
+            store.load_settings — secretbox на чтении)."""
+            s = store.load_settings()
+            return webdav_mod.WebDav(s.get("webdav_url"),
+                                     s.get("webdav_token") or "",
+                                     s.get("webdav_folder")), \
+                s, max(1, int(s.get("webdav_keep", 10) or 10))
+
+        def route_webdav_test(self):
+            try:
+                dav, s, _keep = self._webdav_from_settings()
+                dav.ensure_folder()
+                names = dav.list_names()
+            except webdav_mod.WebDavError as e:
+                return self._json({"ok": False, "error": str(e)}, 400)
+            except Exception as e:
+                return self._json({"ok": False, "error": str(e)}, 500)
+            return self._json({"ok": True, "zips": len(names)})
+
+        def route_webdav_backup_now(self):
+            """«Сделать сейчас»: собрать ZIP (тот же, что «Бэкап всего»)
+            и выгрузить в облако с ротацией. День успешной выгрузки
+            фиксируется — ночной проход до конца суток не повторяется."""
+            name = "raven-backup-" + time.strftime("%Y%m%d_%H%M") + ".zip"
+            try:
+                dav, _s, keep = self._webdav_from_settings()
+                done, removed = dav.upload_backup(
+                    name, build_backup_bytes(store, artifacts_root, state),
+                    keep)
+            except webdav_mod.WebDavError as e:
+                return self._json({"ok": False, "error": str(e)}, 400)
+            except Exception as e:
+                return self._json({"ok": False, "error": str(e)}, 500)
+            store.set_meta("last_webdav_backup_day",
+                           time.strftime("%Y-%m-%d"))
+            store.set_meta("last_webdav_fail_ts", "0")
+            log.info("облачный бэкап (вручную): %s, убрано старых: %d",
+                     done, removed)
+            return self._json({"ok": True, "name": done, "removed": removed})
 
         def _register_approval(self, call_id):
             ev = threading.Event()

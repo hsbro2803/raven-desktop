@@ -553,6 +553,35 @@
       </label>
     </div>
     <p class="panel-hint" id="stBackupStatus"></p>
+    <h3 class="st-h" data-i18n="st.webdav.h">Облачный бэкап (WebDAV)</h3>
+    <label class="check-row">
+      <input type="checkbox" id="stWebdavEn">
+      <span data-i18n="st.webdav.en">Раз в сутки загружать бэкап в облако</span>
+    </label>
+    <div class="grid2">
+      <label><span data-i18n="st.webdav.url">Сервер</span>
+        <input type="text" id="stWebdavUrl" placeholder="https://webdav.yandex.ru" spellcheck="false">
+      </label>
+      <label><span data-i18n="st.webdav.folder">Папка в облаке</span>
+        <input type="text" id="stWebdavFolder" placeholder="/Raven-бэкап/" spellcheck="false">
+      </label>
+    </div>
+    <div class="grid2">
+      <label><span data-i18n="st.webdav.token">OAuth-токен</span>
+        <input type="password" id="stWebdavToken" placeholder="y0_AgAAA…" spellcheck="false" autocomplete="off">
+      </label>
+      <label><span data-i18n="st.webdav.keep">Хранить последних ZIP</span>
+        <input type="number" id="stWebdavKeep" min="1" max="100" value="10">
+      </label>
+    </div>
+    <p class="panel-hint">Для Яндекс.Диска токен выдаётся на oauth.yandex.ru
+      (приложение с доступом к Диску); Nextcloud — «Настройки → Безопасность →
+      Пароли приложений». Токен хранится шифром DPAPI, наружу — только маска.</p>
+    <div class="settings-actions">
+      <button class="btn-new" id="btnWebdavTest" data-i18n="st.webdav.test">🔌 Проверить связь</button>
+      <button class="btn-new" id="btnWebdavNow" data-i18n="st.webdav.now">☁️ Сделать сейчас</button>
+    </div>
+    <p class="panel-hint" id="stWebdavStatus"></p>
     <hr class="sep">
     <h3 class="st-h" data-i18n="st.data.h">Данные и навыки</h3>
     <div class="settings-actions">

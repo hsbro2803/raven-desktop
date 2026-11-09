@@ -254,6 +254,54 @@ def backup_pass(store, settings, build_zip, notify=None):
     return name
 
 
+def webdav_pass(store, settings, build_zip, notify=None):
+    """Облачный бэкап (WebDAV): раз в сутки — ZIP от build_zip() в облако,
+    на сервере хранятся последние webdav_keep штук (ротация там же).
+
+    Успех ставит last_webdav_backup_day; ошибка сети не портит сутки,
+    но и не молотит каждые 20 с: повтор не раньше чем через полчаса,
+    тост о неудаче — один раз в день. Возвращает имя файла или None."""
+    if not settings.get("webdav_enabled"):
+        return None
+    if not (settings.get("webdav_token") or "").strip():
+        return None
+    today = time.strftime("%Y-%m-%d")
+    if store.get_meta("last_webdav_backup_day", "") == today:
+        return None
+    try:
+        last_fail = float(store.get_meta("last_webdav_fail_ts", "0") or 0)
+    except Exception:
+        last_fail = 0.0
+    if time.time() - last_fail < 1800:
+        return None
+    try:
+        keep = max(1, int(settings.get("webdav_keep", 10)))
+    except (TypeError, ValueError):
+        keep = 10
+    import time as _t
+    name = "raven-backup-" + _t.strftime("%Y%m%d_%H%M") + ".zip"
+    try:
+        from webdav import WebDav
+        dav = WebDav(settings.get("webdav_url"),
+                     settings.get("webdav_token"),
+                     settings.get("webdav_folder"))
+        done, removed = dav.upload_backup(name, build_zip(), keep)
+    except Exception as e:
+        store.set_meta("last_webdav_fail_ts", str(time.time()))
+        log.warning("облачный бэкап не удался: %s", e)
+        if notify and store.get_meta("last_webdav_fail_day", "") != today:
+            store.set_meta("last_webdav_fail_day", today)
+            notify("Облачный бэкап", "не удался: " + str(e)[:140])
+        return None
+    store.set_meta("last_webdav_backup_day", today)
+    store.set_meta("last_webdav_fail_ts", "0")
+    tail = f", убрано старых: {removed}" if removed else ""
+    if notify:
+        notify("Облачный бэкап", f"Выгружен {done} в облако{tail}.")
+    log.info("облачный бэкап: %s выгружен%s", done, tail)
+    return done
+
+
 def start(store, llama, fire_due, compose_briefing, notify=None, data_dir=None,
           compose_day_summary=None, stop=None, backup_build=None,
           check_missions=None):
@@ -306,6 +354,11 @@ def start(store, llama, fire_due, compose_briefing, notify=None, data_dir=None,
                     backup_pass(store, settings, backup_build, notify)
             except Exception as e:
                 log.warning("тик бэкапа упал: %s", e)
+            try:
+                if backup_build is not None:
+                    webdav_pass(store, settings, backup_build, notify)
+            except Exception as e:
+                log.warning("тик облачного бэкапа упал: %s", e)
             try:
                 today = time.strftime("%Y-%m-%d")
                 if last_decay_day != today:
