@@ -1,6 +1,7 @@
-# CI Raven Desktop: линтер + тесты на каждом пуше/PR.
+# CI Raven Desktop: линтер + тесты + гонки рендера на каждом пуше/PR.
 # Окно Windows — не украшение: часть тестов поднимает живой HTTP-бэкенд
-# с настоящим SQLite (WAL) и проверяет WinAPI-зависимую логику путей.
+# с настоящим SQLite (WAL) и проверяет WinAPI-зависимую логику путей,
+# а гонкам рендера нужен системный Edge.
 name: ci
 
 on:
@@ -18,9 +19,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements-runtime.txt
+            requirements-dev.txt
 
       - name: Установить инструменты
-        run: pip install ruff pytest
+        run: pip install ruff pytest playwright
 
       - name: Линт (ошибки и pyflakes)
         run: python -m ruff check src
@@ -29,3 +34,6 @@ jobs:
         run: |
           cd src
           python -m pytest tests -q
+
+      - name: Гонки рендера (изолированный бэкенд + системный Edge)
+        run: python src/tools/ui_e2e_races.py
