@@ -263,26 +263,12 @@ aven.bat "вопрос"` — ответ в консоль.
 а не от текущего — пути должны быть **абсолютными**. Тяжёлый ML-стек
 (torch/transformers/…), который рантайму не нужен, исключается: без этого
 бандл раздувается до гигабайт, а изолированный анализ PyInstaller падает
-на импорте sentencepiece. Проверенная команда (из `src`, PowerShell/cmd):
+на импорте sentencepiece.
 
-```
-cd src
-python -m PyInstaller --noconfirm --clean --name Raven --windowed ^
-  --icon "L:\проекты\Raven\Raven Desktop\src\assets\icon.ico" ^
-  --add-data "L:\проекты\Raven\Raven Desktop\src\ui;ui" ^
-  --add-data "L:\проекты\Raven\Raven Desktop\src\assets;assets" ^
-  --add-data "L:\проекты\Raven\Raven Desktop\src\raven_asr_worker.py;." ^
-  --add-binary "C:\Windows\System32\MSVCP140.dll;." ^
-  --add-binary "C:\Windows\System32\VCRUNTIME140.dll;." ^
-  --add-binary "C:\Windows\System32\VCRUNTIME140_1.dll;." ^
-  --exclude-module torch --exclude-module torchvision --exclude-module torchaudio ^
-  --exclude-module transformers --exclude-module datasets --exclude-module peft ^
-  --exclude-module accelerate --exclude-module bitsandbytes --exclude-module unsloth ^
-  --exclude-module sentencepiece --exclude-module mistral_common --exclude-module sympy ^
-  --exclude-module tkinter --exclude-module PyQt5 --exclude-module matplotlib ^
-  --exclude-module scipy --exclude-module IPython --exclude-module jupyter ^
-  raven.py --distpath ..\_build\pyi --workpath ..\_build\pyi-work --specpath ..\_build\spec
-```
+Проверенная команда — в **ТЕХДОК.md, §13 «Обслуживание»**: она периодически
+пополняется `--add-data` новых воркеров (asr, music, tripo, vendor/triposr),
+а дублированная здесь копия устарела и собирала exe **без музыки и 3D**.
+Правило: новый воркер = сразу +1 строка `--add-data` в ТЕХДОК §13.
 
 Затем скопируйте `_build\pyi\Raven\Raven.exe` и `_build\pyi\Raven\_internal`
 в `app\` с заменой.

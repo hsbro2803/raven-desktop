@@ -1,0 +1,29 @@
+# Raven Desktop — дополнение к .gitattributes:
+# .gitattributes решает, что хранится в git; .editorconfig — что лежит
+# в рабочей копии у редактора.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+# Windows-исполнимые скрипты: CRLF обязателен для cmd.exe
+[*.{bat,cmd,ps1}]
+end_of_line = crlf
+# PowerShell 5.1 читает .ps1 без BOM как ANSI — кириллица ломает парсер
+[*.ps1]
+charset = utf-8-bom
+
+[*.{js,css,html}]
+indent_style = space
+indent_size = 2
+
+[*.py]
+indent_style = space
+indent_size = 4
+
+# два пробела в конце строки = перенос в Markdown
+[*.md]
+trim_trailing_whitespace = false
