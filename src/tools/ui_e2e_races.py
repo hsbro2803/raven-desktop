@@ -212,7 +212,26 @@ def main():
             page.wait_for_timeout(800)
 
             row = lambda cid: page.locator(f'.conv[data-cid="{cid}"]').first
-            settle = lambda expr: page.wait_for_function(expr, timeout=6000)
+            settle = lambda expr: page.wait_for_function(expr, timeout=12000)
+
+            def dump_state(when):
+                d = page.evaluate("""() => ({
+                    currentId: state.currentId,
+                    project_dir: state.settings.project_dir,
+                    agent_roots: state.settings.agent_roots,
+                    convs: state.conversations.map(
+                        (c) => [c.id.slice(0, 6), c.folder]),
+                    errors,
+                })""")
+                print(f"ДИАГНОСТИКА {when}:\n"
+                      + json.dumps(d, ensure_ascii=False, indent=1),
+                      flush=True)
+
+            api_seen = []
+            page.on("response", lambda r: api_seen.append(
+                f"{r.status} {r.request.method} "
+                f"{r.url.split('/api/')[-1][:40]}")
+                if "/api/" in r.url else None)
 
             # диагностика холодного старта на раннере: если строки чатов
             # не отрисовались — показать ПОЧЕМУ, а не молча таймаутить
@@ -234,8 +253,14 @@ def main():
 
             # --- 1. регресс 1.36.1: подсветка проекта при выборе чата ------
             row(ids["P"]).click()
-            settle("state.currentId === '%s' && "
-                   "state.settings.project_dir !== ''" % ids["P"])
+            try:
+                settle("state.currentId === '%s' && "
+                       "state.settings.project_dir !== ''" % ids["P"])
+            except Exception:
+                dump_state("после клика по чату проекта")
+                print("API-запросы:\n" + "\n".join(api_seen[-12:]),
+                      flush=True)
+                raise
             page.wait_for_timeout(600)
             check("чат проекта активирует подсветку", page.evaluate(
                 "state.settings.project_dir !== '' && "
