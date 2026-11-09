@@ -185,6 +185,11 @@ def seed_conversations(env):
 # ---------- сценарии -------------------------------------------------------
 
 def main():
+    # CI-консоль Windows — charmap: кириллические проверки рвут вывод
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
     env = boot_backend()
     ids = seed_conversations(env)
     base = f"http://127.0.0.1:{env.port}"
