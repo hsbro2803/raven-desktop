@@ -1140,6 +1140,10 @@ function bindProjectForChat(id) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ path: want }),
   }).then(() => {
+    // гонка быстрой смены чатов: пока /api/project летел, выбрали другой
+    // чат — просроченному ответу здесь делать нечего (иначе project_dir
+    // застынет на проекте чата, которого уже нет)
+    if (state.currentId !== id) return;
     state.settings.project_dir = want;
     if (want) showToast("Проект: " + projName(want), "📂");
   }).catch(() => {}).finally(() => {
