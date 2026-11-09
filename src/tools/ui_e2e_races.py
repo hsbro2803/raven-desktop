@@ -304,14 +304,19 @@ def main():
                               in r.url, timeout=10000):
                 row(ids["A"]).click()
             # полёт доказан: ответ А ещё не отрисован
+            # только ЛЕНТА (#messages): сайдбар показывает превью последнего
+            # сообщения чата — маркер живёт там сразу после импорта
             check("лента А ещё в полёте перед кликом Б", not page.evaluate(
-                "document.body.innerText.includes('маркер-ответ-А')"))
+                "document.getElementById('messages').innerText"
+                ".includes('маркер-ответ-А')"))
             row(ids["B"]).click()           # Б отвечает мгновенно
             page.wait_for_timeout(3500)     # просроченная лента А доехала
             check("быстрая смена чатов: лента Б победила", page.evaluate(
                 "(ids) => state.currentId === ids.B && "
-                "document.body.innerText.includes('маркер-ответ-Б') && "
-                "!document.body.innerText.includes('маркер-ответ-А')", ids))
+                "document.getElementById('messages').innerText"
+                ".includes('маркер-ответ-Б') && "
+                "!document.getElementById('messages').innerText"
+                ".includes('маркер-ответ-А')", ids))
             env.slow.reset()
 
             # --- 3. перекрытие /api/project: смена чата, пока летит проект -
