@@ -1,0 +1,21 @@
+# ==========================================================
+#  Raven Desktop — line endings
+#  По умолчанию LF: исходники, документы, скрипты сборки.
+#  Исключение — то, что исполняет сам Windows (cmd/PowerShell).
+# ==========================================================
+
+* text=auto eol=lf
+
+*.bat  text eol=crlf
+*.cmd  text eol=crlf
+*.ps1  text eol=crlf
+
+# бинарное — запрещаем любую конвертацию (auto и так детектит,
+# но явное правило надёжнее для незамеченных расширений)
+*.png  binary
+*.jpg  binary
+*.gif  binary
+*.ico  binary
+*.gguf binary
+*.db   binary
+*.zip  binary
