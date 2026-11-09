@@ -11,6 +11,7 @@ import ast
 import math
 import os
 import re
+import vram
 import subprocess
 import shutil
 import time
@@ -1045,9 +1046,16 @@ def execute_tool(name: str, args: dict, ctx: dict) -> str:
                 steps = min(8, max(1, int(args.get("steps", 2))))
             except (TypeError, ValueError):
                 width, height, steps = 512, 512, 2
+            vram_note = vram.ensure_budget(
+                vram.NEEDS_MB["картинка (SD-Turbo)"], "картинка (SD-Turbo)",
+                ctx.get("notify"))
             res = sd.generate(prompt, width=width, height=height, steps=steps)
+            tail = "" if vram_note.get("ok") else (
+                "\n(Внимание: VRAM впритык — " + vram_note.get("advice", "")
+                + "; не обещай владельцу скорость.)")
             return (f"Картинка готова за {res['seconds']}с: {res['path']}\n"
-                    "Картинка уже появилась в чате — не вставляй её текстом.")
+                    "Картинка уже появилась в чате — не вставляй её текстом."
+                    + tail)
 
         if name == "screen_find":
             import hands
@@ -1151,8 +1159,16 @@ def execute_tool(name: str, args: dict, ctx: dict) -> str:
                            f"({out.name}, {res.get('device', '?')}, "
                            f"{res.get('seconds', '?')} с)")
 
+            vram_note = vram.ensure_budget(
+                vram.NEEDS_MB["музыка (MusicGen)"], "музыка (MusicGen)",
+                notify)
             if callable(spawn):
                 spawn("генерация музыки", _job)
+                if not vram_note.get("ok"):
+                    return (f"Запустил генерацию музыки ({seconds} с) в фоне, "
+                            f"НО VRAM впритык ({vram_note.get('advice', '')}) "
+                            f"— воркер, вероятно, уйдёт на CPU и будет "
+                            f"медленнее. Не обещай скорость до уведомления.")
                 return (f"Запустил генерацию музыки ({seconds} с) в фоне — "
                         f"файл появится в панели артефактов этой беседы, "
                         f"сообщу уведомлением. Не обещай владельцу точный "
@@ -1197,8 +1213,15 @@ def execute_tool(name: str, args: dict, ctx: dict) -> str:
                            f"треугольников, в артефактах ({res.get('device')}, "
                            f"{res.get('seconds')} с)")
 
+            vram_note = vram.ensure_budget(
+                vram.NEEDS_MB["3D (TripoSR)"], "3D (TripoSR)", notify)
             if callable(spawn):
                 spawn("генерация 3D", _job)
+                if not vram_note.get("ok"):
+                    return (f"Запустил создание 3D-модели в фоне, НО VRAM "
+                            f"впритык ({vram_note.get('advice', '')}) — "
+                            f"воркер, вероятно, уйдёт на CPU и будет заметно "
+                            f"медленнее. Не обещай скорость до уведомления.")
                 return ("Запустил создание 3D-модели в фоне (десятки секунд, "
                         "первый раз дольше — докачиваются веса). GLB появится "
                         "в панели артефактов этой беседы, сообщу "

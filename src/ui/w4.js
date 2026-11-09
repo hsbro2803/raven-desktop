@@ -48,6 +48,22 @@ function updateHealthDots() {
   set("hdBase", true, "Знания и память: работают");
 }
 
+/* клик по VRAM-точке: раскладка памяти тостом (кто сколько держит) */
+$("hdVram").onclick = async () => {
+  const s = state.status && state.status.vram;
+  if (!s) return;
+  if (!s.available) {
+    showToast("VRAM: н/д (" + (s.error || "нет данных") + ")", "🧠");
+    return;
+  }
+  const gb = (mb) => (mb / 1024).toFixed(1);
+  const who = (s.apps || []).length
+    ? s.apps.map((a) => a.label + " " + gb(a.mb) + " ГБ").join(", ")
+    : "CUDA-воркеров нет";
+  showToast("VRAM: занято " + gb(s.used_mb) + " из " + gb(s.total_mb)
+    + " ГБ, свободно " + gb(s.free_mb) + " · " + who, "🧠");
+};
+
 /* ---------- ▲▼ оценки ---------- */
 async function vote(m, vote, btn) {
   try {

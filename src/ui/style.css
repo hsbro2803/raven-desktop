@@ -963,3 +963,7 @@ section.chat { position: relative; }
 /* меню инструментов композера (открывается вверх) */
 #toolsMenu { position: fixed; left: auto; top: auto; bottom: auto;
   right: auto; z-index: 90; min-width: 260px; }
+
+
+/* VRAM-точка кликабельна (тост с раскладкой памяти) */
+#hdVram { cursor: pointer; }

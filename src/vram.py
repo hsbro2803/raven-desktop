@@ -137,6 +137,44 @@ def _cmdlines():
         return {}
 
 
+# аппетиты потребителей (МБ, потолки на 8 ГБ — 3D по факту из CHANGELOG)
+NEEDS_MB = {
+    "картинка (SD-Turbo)": 1500,
+    "3D (TripoSR)": 4500,
+    "музыка (MusicGen)": 2500,
+    "зрение (VL)": 3500,
+}
+
+
+def ensure_budget(need_mb: int, what: str, notify=None) -> dict:
+    """Предиктивная проверка ПЕРЕД стартом тяжёлой задачи (волна 23 ш.2).
+
+    Не запрещает: потребители сами умеют CPU-fallback. Задача арбитра —
+    чтобы владелец узнал о впритык-памяти заранее (тостом), а не обнаружил
+    тормоза после. Возвращает {ok, free_mb?, advice?}; не бросает исключений.
+    """
+    try:
+        snap = snapshot()
+    except Exception:
+        return {"ok": True, "note": "VRAM н/д"}
+    if not snap.get("available"):
+        return {"ok": True, "note": "VRAM н/д"}
+    free = snap.get("free_mb", 0)
+    if free >= need_mb:
+        return {"ok": True, "free_mb": free}
+    advice = (f"свободно {free / 1024:.1f} из "
+              f"{snap.get('total_mb', 0) / 1024:.1f} ГБ, нужно ~"
+              f"{need_mb / 1024:.1f} ГБ под «{what}» — воркер уйдёт на CPU "
+              f"(медленнее) или упадёт. Поможет освободить память, например "
+              f"перезапуск мозга после генераций.")
+    if notify:
+        try:
+            notify("VRAM: впритык", advice[:180])
+        except Exception:
+            pass
+    return {"ok": False, "free_mb": free, "advice": advice}
+
+
 def snapshot(force=False):
     """Снимок VRAM: {available, total_mb, used_mb, free_mb, apps[], note}.
     Не бросает исключений — для /api/status сбой источника = honest «н/д»."""

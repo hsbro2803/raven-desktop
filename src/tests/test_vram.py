@@ -89,6 +89,87 @@ def test_snapshot_успех_с_воркерами(monkeypatch):
     assert "vulkan" in s["note"]
 
 
+# ---------- волна 23 ш.2: арбитр ----------
+
+def _snap(free, total=8151):
+    return {"available": True, "total_mb": total, "used_mb": total - free,
+            "free_mb": free, "apps": []}
+
+
+def test_политика_бюджета(monkeypatch):
+    notes = []
+    monkeypatch.setattr(vram, "snapshot", lambda force=False: _snap(5100))
+    r = vram.ensure_budget(4500, "3D (TripoSR)",
+                           lambda t, x: notes.append(x))
+    assert r["ok"] is True and not notes, "хватает — без тоста"
+
+    monkeypatch.setattr(vram, "snapshot", lambda force=False: _snap(1030))
+    r = vram.ensure_budget(4500, "3D (TripoSR)",
+                           lambda t, x: notes.append(x))
+    assert r["ok"] is False and "advice" in r
+    assert notes, "впритык — владельца предупреждает тост"
+    assert "1.0" in r["advice"] and "3D" in r["advice"]
+
+    notes.clear()
+    monkeypatch.setattr(vram, "snapshot",
+                        lambda force=False: {"available": False,
+                                             "error": "нет nvidia-smi"})
+    r = vram.ensure_budget(4500, "3D (TripoSR)",
+                           lambda t, x: notes.append(x))
+    assert r["ok"] is True and not notes, "VRAM н/д — молча пропускаем"
+
+
+def test_инструмент_музыки_сообщает_про_vram(monkeypatch):
+    import tools_def
+
+    class FakeMusic:
+        def generate(self, prompt, seconds, out, settings):
+            out.write_bytes(b"WAVE")
+            return {"device": "cpu", "seconds": 1}
+
+    spawned = []
+    notes = []
+    ctx = {"settings": {}, "musicgen": FakeMusic(), "conv_art": "unused",
+           "spawn_task": lambda name, job: spawned.append(name),
+           "notify": lambda t, x: notes.append((t, x))}
+
+    # памяти хватает — обычный ответ
+    monkeypatch.setattr(tools_def.vram, "ensure_budget",
+                        lambda need, what, notify=None: {"ok": True})
+    reply = tools_def.execute_tool(
+        "generate_music", {"prompt": "lo-fi", "seconds": 5}, ctx)
+    assert "Запустил генерацию музыки" in reply and spawned
+
+    # впритык — модель обязана честно предупредить
+    monkeypatch.setattr(
+        tools_def.vram, "ensure_budget",
+        lambda need, what, notify=None: {"ok": False, "advice": "тест-совет"})
+    reply = tools_def.execute_tool(
+        "generate_music", {"prompt": "lo-fi", "seconds": 5}, ctx)
+    assert "VRAM впритык" in reply and "тест-совет" in reply
+    assert spawned, "задача всё равно запущена (арбитр не запрещает)"
+
+
+def test_инструмент_3d_предупреждает(monkeypatch):
+    import tools_def
+
+    class FakeTripo:
+        def image_to_glb(self, src, out, resolution=256, settings=None):
+            out.write_bytes(b"glTF")
+            return {"triangles": 100, "device": "cpu", "seconds": 1}
+
+    spawned = []
+    ctx = {"settings": {}, "triposr": FakeTripo(), "conv_art": "unused",
+           "spawn_task": lambda name, job: spawned.append(name),
+           "notify": lambda t, x: None}
+    monkeypatch.setattr(
+        tools_def.vram, "ensure_budget",
+        lambda need, what, notify=None: {"ok": False, "advice": "мало"})
+    reply = tools_def.execute_tool(
+        "generate_3d", {"prompt": "a chair"}, ctx)
+    assert "VRAM впритык" in reply and "мало" in reply and spawned
+
+
 def test_status_отдаёт_секцию_vram(env, api):
     code, text, _ = api("/api/status")
     assert code == 200, text
