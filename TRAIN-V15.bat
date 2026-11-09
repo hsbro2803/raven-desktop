@@ -3,7 +3,7 @@ chcp 65001 >nul
 title Raven V15 — дообучение
 echo.
 echo ============================================
-echo   Raven V15 — дообучение (205 пар датасета)
+echo   Raven V15 — дообучение (датасет v15_train.jsonl)
 echo ============================================
 echo.
 
@@ -28,7 +28,7 @@ if %errorlevel% neq 0 (
 )
 
 REM 3) тренировка: база — текущий локальный GGUF (без скачивания с HF)
-echo [2/3] Тренировка QLoRA (~4-8 часов, 205 пар)...
+echo [2/3] Тренировка QLoRA (~4-8 часов, v15_train.jsonl)...
 python tools\train_v14_qlora.py --dataset "..\app\data\v15_train.jsonl" --gguf "..\app\models\ir-v15-q4_k_m.gguf"
 if %errorlevel% neq 0 (
     echo [!] Тренировка упала — смотри сообщение выше.
