@@ -219,6 +219,33 @@ def main():
             row = lambda cid: page.locator(f'.conv[data-cid="{cid}"]').first
             settle = lambda expr: page.wait_for_function(expr, timeout=12000)
 
+            def click_wait_request(cid, url_frag, tries=3):
+                """Клик по чату до УСПЕШНОГО старта запроса. На медленном
+                раннере клик иногда уходит в отвязанный узел (DOM пересобрал
+                сайдбар) — событие теряется, запрос не стартует. Слушатель
+                вешается ДО клика; клик ретраится до 3 раз."""
+                for attempt in range(tries):
+                    flag = {"got": False}
+
+                    def _catch(r, _frag=url_frag, _f=flag):
+                        if _frag in r.url:
+                            _f["got"] = True
+                    page.on("request", _catch)
+                    try:
+                        row(cid).click(timeout=8000)
+                    except Exception:
+                        pass
+                    for _ in range(20):
+                        if flag["got"]:
+                            break
+                        page.wait_for_timeout(250)
+                    page.remove_listener("request", _catch)
+                    if flag["got"]:
+                        return
+                dump_state(f"запрос {url_frag} не стартовал после "
+                           f"{tries} кликов")
+                raise RuntimeError("клик не породил запрос: " + url_frag)
+
             def dump_state(when):
                 d = page.evaluate("""() => ({
                     currentId: state.currentId,
@@ -299,10 +326,8 @@ def main():
             env.slow.arm("/api/conversations/%s/messages" % ids["A"], 3.0)
             # детерминированный полёт: кликаем Б сразу после СТАРТА запроса
             # А (ответ сервер задержал на 3с) — не по настенным часам
-            with page.expect_request(
-                    lambda r: f"/api/conversations/{ids['A']}/messages"
-                              in r.url, timeout=10000):
-                row(ids["A"]).click()
+            click_wait_request(ids["A"],
+                               f"/api/conversations/{ids['A']}/messages")
             # полёт доказан: ответ А ещё не отрисован
             # только ЛЕНТА (#messages): сайдбар показывает превью последнего
             # сообщения чата — маркер живёт там сразу после импорта
@@ -324,10 +349,7 @@ def main():
             settle("state.currentId === '%s' && "
                    "state.settings.project_dir === ''" % ids["G"])
             env.slow.arm("/api/project", 2.5)
-            with page.expect_request(
-                    lambda r: r.url.endswith("/api/project")
-                              and r.method == "POST", timeout=10000):
-                row(ids["P"]).click()       # POST улетел и «задумался»
+            click_wait_request(ids["P"], "/api/project")
             check("проект ещё в полёте перед обратным кликом", page.evaluate(
                 "state.settings.project_dir === '' && "
                 "document.querySelectorAll('.ws-item.active').length === 0"))
