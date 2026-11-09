@@ -29,7 +29,7 @@ jobs:
         # зависимости docmaker/beats/OCR-тестов (в бандл не входят,
         # но тесты их импортируют); тяжёлый ML-стек сюда не входит
         run: pip install ruff pytest playwright pypdf numpy openpyxl
-             python-docx reportlab
+             python-docx python-pptx reportlab
 
       - name: Линт (ошибки и pyflakes)
         run: python -m ruff check src
