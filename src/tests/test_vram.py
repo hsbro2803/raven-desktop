@@ -178,3 +178,44 @@ def test_status_отдаёт_секцию_vram(env, api):
     assert "available" in st["vram"]
     if st["vram"]["available"]:
         assert {"total_mb", "used_mb", "free_mb"} <= set(st["vram"])
+
+
+# ---------- волна 24: 🌐 browser_open ----------
+
+def test_browser_open_ставит_ссылку(monkeypatch):
+    import tools_def
+    opened = []
+    ctx = {"settings": {},
+           "set_browser_open": lambda url: opened.append(url)}
+    reply = tools_def.execute_tool(
+        "browser_open", {"url": "https://example.com/article"}, ctx)
+    assert opened == ["https://example.com/article"]
+    assert "🌐" in reply and "example.com" in reply
+
+
+def test_browser_open_отвергает_не_http(monkeypatch):
+    import tools_def
+    opened = []
+    ctx = {"settings": {},
+           "set_browser_open": lambda url: opened.append(url)}
+    for bad in ("javascript:alert(1)", "file:///c:/boot.ini",
+                "просто текст без схемы"):
+        reply = tools_def.execute_tool("browser_open", {"url": bad}, ctx)
+        assert "Ошибка" in reply, bad
+    assert opened == [], "не-http не доходит до панели"
+
+
+def test_status_отдаёт_browser_open_url(env, api):
+    code, text, _ = api("/api/status")
+    assert code == 200
+    st = json.loads(text)
+    assert "browser_open_url" in st
+    assert st["browser_open_url"] == ""
+
+
+def test_status_видит_открытую_агентом_ссылку(env, api):
+    # агент ставит ссылку в state — статус обязан её отдать UI
+    env.state["browser_open_url"] = "https://example.com/x"
+    code, text, _ = api("/api/status")
+    st = json.loads(text)
+    assert st["browser_open_url"] == "https://example.com/x"

@@ -314,6 +314,7 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 "/artifacts.js": "application/javascript; charset=utf-8",
                 "/voice.js": "application/javascript; charset=utf-8",
                 "/w4.js": "application/javascript; charset=utf-8",
+                "/browser.js": "application/javascript; charset=utf-8",
                 "/blob.js": "application/javascript; charset=utf-8",
                 "/vendor/marked.min.js": "application/javascript; charset=utf-8",
                 "/vendor/dompurify.min.js": "application/javascript; charset=utf-8",
@@ -1976,6 +1977,7 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                 "backend_ok": True,
                 "vision": vision_info,
                 "vram": vram_info,
+                "browser_open_url": state.get("browser_open_url", ""),
                 "disk_free_gb": disk_free,
                 "tg_status": tg_service.status(),
                 "mcp_tools": len(mcp.tool_map),
@@ -2521,6 +2523,11 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                                     "store": store,
                                     "spawn_task": lambda name, fn: tasks.spawn(name, fn),
                                     "notify": services.get("notify"),
+                                    # волна 24: агент открывает ссылки в
+                                    # панели 🌐 (UI забирает из /api/status)
+                                    "set_browser_open":
+                                        lambda url: state.update(
+                                            browser_open_url=str(url)[:2000]),
                                 }
                                 if name.startswith("mcp_"):
                                     out = mcp.call(name, args)

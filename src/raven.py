@@ -22,7 +22,7 @@ from db import Store
 from llama_mgr import LlamaManager, CREATE_NO_WINDOW
 
 APP_NAME = "Raven"
-VERSION = "1.38.2"
+VERSION = "1.39.0"
 BACKEND_PORT = 8767
 LLAMA_PORT = 8768
 

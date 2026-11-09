@@ -69,6 +69,7 @@
       <button class="icon-btn" id="btnKnowledge" title="База знаний" data-i18n-title="tt.knowledge">▤</button>
       <button class="icon-btn" id="btnNest" title="Гнездо артефактов" data-i18n-title="tt.nest">⬡</button>
       <button class="icon-btn" id="btnTodo" title="Дела и напоминания" data-i18n-title="tt.todo">⏰</button>
+      <button class="icon-btn" id="btnBrowser" title="Встроенный браузер" data-i18n-title="tt.browser">🌐</button>
       <button class="icon-btn" id="btnProject" title="Открыть папку проекта" data-i18n-title="tt.project">📂</button>
       <button class="icon-btn" id="btnWake" title="Спящий режим: ждать «Рэйвен» из трея" data-i18n-title="tt.wake">🌙</button>
       <button class="icon-btn" id="btnMenu" title="Меню" data-i18n-title="tt.menu">⋮</button>
@@ -234,6 +235,28 @@
       </div>
     </div>
   </aside>
+
+  <aside class="browser-panel hidden" id="browserPanel">
+  <div class="panel-head">
+    <h2 data-i18n="p.brow.h">🌐 Встроенный браузер</h2>
+    <button class="icon-btn" id="btnBrowserClose">✕</button>
+  </div>
+  <div class="brow-bar">
+    <button class="icon-btn" id="browBack" title="Назад">←</button>
+    <button class="icon-btn" id="browFwd" title="Вперёд">→</button>
+    <button class="icon-btn" id="browReload" title="Обновить">⟳</button>
+    <input id="browUrl" type="text" spellcheck="false" autocomplete="off"
+           placeholder="адрес: example.com">
+    <button class="btn-new" id="browGo">→</button>
+  </div>
+  <div class="brow-host" id="browHost">
+    <webview id="browserView" class="browser-view"
+             partition="persist:browse"></webview>
+  </div>
+  <p class="panel-hint" id="browHint" data-i18n="p.brow.hint">
+    Настоящие страницы в оболочке Raven Desktop. Внешние сайты изолированы:
+    они не видят ваши чаты и не могут вызывать API Raven.</p>
+</aside>
 
   <!-- ======= Дела и напоминания ======= -->
   <!-- внутри .app: панель — третья колонка грида; снаружи её обрезал
@@ -764,6 +787,9 @@
   </div>
 </div>
 
+<!-- 🌐 встроенный браузер: настоящая вкладка в оболочке Electron
+     (webview); в Edge-режиме панель честно предлагает системный браузер -->
+
 <div id="toasts"></div>
 
 <!-- Синхронно — только то, без чего невозможен первый рендер чата.
@@ -787,5 +813,6 @@ window.addEventListener("error", function (e) {
 <script src="/artifacts.js"></script>
 <script src="/voice.js"></script>
 <script src="/w4.js"></script>
+<script src="/browser.js"></script>
 </body>
 </html>

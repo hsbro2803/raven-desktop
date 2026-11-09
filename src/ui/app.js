@@ -375,6 +375,7 @@ async function pollStatus() {
     state.status = await api("/api/status");
     state.pollFails = 0;
     updateBrainChip();
+    if (window._browserOnStatus) window._browserOnStatus(state.status);
     return state.status;
   } catch (e) {
     // бэкенд недоступен дольше ~20 с: страница пережила смерть/перезапуск

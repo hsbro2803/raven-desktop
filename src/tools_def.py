@@ -421,6 +421,21 @@ TOOLS_SCHEMA = [
     {
         "type": "function",
         "function": {
+            "name": "browser_open",
+            "description": "Открыть ссылку во ВСТРОЕННОМ браузере Raven (панель 🌐 рядом с чатом) — покажи владельцу страницу: статью, документацию, результат поиска. URL обязателен.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string",
+                            "description": "Полный адрес https://…"},
+                },
+                "required": ["url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "generate_music",
             "description": "Сгенерировать НАСТОЯЩУЮ музыку по описанию (локальная MusicGen, как Suno но офлайн): бит, жанр, инструменты, настроение. Генерация фоновая (1-5 мин), файл появится в панели артефактов и придёт уведомление. Промпт пиши на английском: стиль + инструменты + темп, напр. 'lo-fi hip hop beat, warm piano, 85 bpm'.",
             "parameters": {
@@ -549,6 +564,7 @@ PERMISSIONS = {
     "ingest_folder": "auto",   # читает файлы и пополняет знания, ничего не меняет на диске
     "map_project": "auto",     # только чтение + документ в знания
     "screen_find": "auto",    # только смотрит: скриншот + вопрос VL
+    "browser_open": "auto",     # панель открывается у владельца на глазах
     "generate_image": "auto", # локальная генерация картинок
     "screen_move": "auto",    # просто наведение курсора
     "screen_click": "confirm",
@@ -1033,6 +1049,19 @@ def execute_tool(name: str, args: dict, ctx: dict) -> str:
                     + chr(10) * 2 + f"{d.get('text', '')}")
 
         # ---------- волна 11: руки ----------
+        if name == "browser_open":
+            open_url = str(args.get("url", "")).strip()
+            if not re.match(r"^https?://", open_url, re.I):
+                return ("Ошибка: нужен полный адрес https://… — "
+                        "получено: " + open_url[:100])
+            opener = ctx.get("set_browser_open")
+            if not callable(opener):
+                return "Ошибка: браузер-панель недоступна в этой сборке"
+            opener(open_url)
+            return ("Открыл в панели 🌐 встроенного браузера: " + open_url
+                    + " — панель видна владельцу прямо сейчас; "
+                    "описывай, что там, только если он попросит.")
+
         if name == "generate_image":
             sd = ctx.get("sd")
             if sd is None or not getattr(sd, "ok", False):
