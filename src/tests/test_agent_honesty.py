@@ -6,6 +6,7 @@
 «картинка готова» после ошибки).
 """
 import json
+import re
 
 
 def _chat(env, cid, script):
@@ -124,7 +125,8 @@ def test_мысли_и_действия_сохраняются_в_сообщен
     assert trace and trace[0]["tool"] == "_meta", trace
     assert trace[1]["tool"] == "calculate" and trace[1]["ok"] is True
     # секционный промпт в метке: протокол/руки/папки считаются отдельно
-    assert "мысли 0.0 с" in trace[0]["summary"], trace[0]
+    # (время — реальное, не «0.0»: на загруженном раннере 0.1-0.2 с норма)
+    assert re.search(r"мысли \d+\.\d+ с", trace[0]["summary"]), trace[0]
     assert "протокол " in trace[0]["summary"] and "руки " in trace[0]["summary"], trace[0]
 
 
