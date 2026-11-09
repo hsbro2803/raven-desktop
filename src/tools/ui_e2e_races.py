@@ -316,7 +316,7 @@ def main():
                 "state.settings.project_dir === '' && "
                 "document.querySelectorAll('.ws-item.active').length === 0"))
             row(ids["G"]).click()           # cur ещё старый: POST не уходит
-            page.wait_for_timeout(3200)     # просроченный ответ доехал
+            page.wait_for_timeout(7000)     # просроченный ответ доехал
             check("просроченный /api/project не выставляет чужой проект",
                   page.evaluate(
                       "(ids) => state.currentId === ids.G && "
