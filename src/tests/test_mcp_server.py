@@ -147,3 +147,25 @@ def test_битое_тело_и_get_405(env, store):
     except urllib.error.HTTPError as e:
         code = e.code
     assert code == 405, code
+
+
+def test_смоук_скрипт_проходит_против_живого_бэкенда(env, store):
+    """
+    mcp_smoke.py — то, чем владелец проверяет Raven «одной командой».
+    Прогоняем его как настоящий subprocess (не импортом): путь и код
+    выхода — часть контракта, сломанный скрипт должен падать в CI.
+    """
+    import subprocess
+    import sys
+
+    store.save_settings({"platform_key": "test-key-123"})
+    script = Path(__file__).resolve().parents[1] / "tools" / "mcp_smoke.py"
+    r = subprocess.run(
+        [sys.executable, str(script),
+         "--url", f"http://127.0.0.1:{env.port}",
+         "--key", "test-key-123"],
+        capture_output=True, timeout=60)
+    out = r.stdout.decode("utf-8", "replace")
+    assert r.returncode == 0, (r.returncode, out, r.stderr.decode("utf-8", "replace"))
+    assert "MCP OK" in out, out
+    assert "42" in out, "tools/call в смоуке не дошёл до калькулятора"
