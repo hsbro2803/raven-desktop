@@ -155,16 +155,18 @@ def test_смоук_скрипт_проходит_против_живого_бэ
     Прогоняем его как настоящий subprocess (не импортом): путь и код
     выхода — часть контракта, сломанный скрипт должен падать в CI.
     """
+    import os
     import subprocess
     import sys
 
     store.save_settings({"platform_key": "test-key-123"})
     script = Path(__file__).resolve().parents[1] / "tools" / "mcp_smoke.py"
+    child_env = dict(os.environ, PYTHONIOENCODING="cp1252")
     r = subprocess.run(
         [sys.executable, str(script),
          "--url", f"http://127.0.0.1:{env.port}",
          "--key", "test-key-123"],
-        capture_output=True, timeout=60)
+        capture_output=True, timeout=60, env=child_env)
     out = r.stdout.decode("utf-8", "replace")
     assert r.returncode == 0, (r.returncode, out, r.stderr.decode("utf-8", "replace"))
     assert "MCP OK" in out, out

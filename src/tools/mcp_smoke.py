@@ -59,6 +59,12 @@ def key_from_settings(path):
 
 
 def main():
+    # Windows CI использует charmap: русская диагностика не должна ронять smoke.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
     ap = argparse.ArgumentParser(description="MCP-проверка живого Raven")
     ap.add_argument("--url", default="http://127.0.0.1:8767")
     ap.add_argument("--key", default="")
