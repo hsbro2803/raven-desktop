@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import importer
+import mcp_server
 import nettext
 import plugins_mgr
 import speech as speech_mod
@@ -236,6 +237,11 @@ def make_handler(ui_dir: Path, store, llama, state, services):
             self._json({"error": "чужой источник запроса отклонён"}, 403)
             return True
 
+        def _method_not_allowed(self):
+            """GET/DELETE /mcp: server-initiated потоков и сессий нет —
+            спецификация Streamable HTTP разрешает честный 405."""
+            self._send(405, b"", extra={"Allow": "POST"})
+
         def _send(self, code, body: bytes, ctype="application/json; charset=utf-8", extra=None):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
@@ -311,6 +317,8 @@ def make_handler(ui_dir: Path, store, llama, state, services):
         # ---------- роутинг ----------
         def do_GET(self):
             path = urllib.parse.urlparse(self.path).path
+            if path == "/mcp":
+                return self._method_not_allowed()
             if self._api_gate(path):
                 return
             if path == "/" or path == "/index.html":
@@ -1264,6 +1272,8 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     return self._json({"ok": True})
                 if path == "/v1/chat/completions":
                     return self.route_openai_chat()
+                if path == "/mcp":
+                    return self.route_mcp()
                 if path == "/api/shutdown":
                     state["shutdown"] = True
                     return self._json({"ok": True})
@@ -1284,6 +1294,8 @@ def make_handler(ui_dir: Path, store, llama, state, services):
 
         def do_DELETE(self):
             path = urllib.parse.urlparse(self.path).path
+            if path == "/mcp":
+                return self._method_not_allowed()
             if self._api_gate(path):
                 return
 
@@ -1952,6 +1964,58 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                           "completion_tokens": ntok,
                           "total_tokens": prompt_tokens + ntok},
             }, extra={"Access-Control-Allow-Origin": "*"})
+
+        def route_mcp(self):
+            """
+            Model Context Protocol: tools/list + tools/call для внешних
+            MCP-клиентов (Claude Desktop, редакторы). Транспорт Streamable
+            HTTP (mcp_server.py), авторизация — платформенный ключ, как у
+            /v1/*. Наружу только auto-инструменты: у confirm headless
+            подтверждать некому. Слот мозга не нужен — вызовы инструментов
+            модель не трогают.
+            """
+            if not self._platform_ok():
+                return self._json({"error": {"message": "invalid api key",
+                                             "type": "auth_error"}}, 401,
+                                  extra={"Access-Control-Allow-Origin": "*"})
+            n = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(n) if n > 0 else b""
+
+            def run_tool(name, args):
+                settings = store.load_settings()
+                settings["_extra_roots"] = [str(attachments_dir)]
+                if settings.get("project_dir"):
+                    settings["_extra_roots"].append(settings["project_dir"])
+                ctx = {
+                    "settings": settings, "knowledge": knowledge,
+                    "vision": vision, "shots_dir": shots_dir, "sd": sd,
+                    "conv_art": artifacts_root / "mcp",
+                    "_save_settings": store.save_settings,
+                    "musicgen": services.get("musicgen"),
+                    "triposr": services.get("triposr"),
+                    "store": store,
+                    "spawn_task": lambda nm, fn: tasks.spawn(nm, fn),
+                    "notify": services.get("notify"),
+                    "set_browser_open": lambda url: state.update(
+                        browser_open_url=str(url)[:2000]),
+                }
+                if plugins.knows(name):
+                    out = plugins.call(name, args, ctx)
+                else:
+                    out = tools_def.execute_tool(name, args, ctx)
+                bump_stat(store, "tools")
+                audit_tool(artifacts_root.parent / "tools_audit.jsonl",
+                           "mcp", name, args, "auto", True, out)
+                return out
+
+            status, payload = mcp_server.handle_body(
+                raw, plugins=plugins, run_tool=run_tool,
+                version=state.get("version", "?"))
+            if payload is None:
+                return self._send(status, b"")
+            return self._send(status, json.dumps(
+                payload, ensure_ascii=False).encode("utf-8"),
+                extra={"Access-Control-Allow-Origin": "*"})
 
         def route_status(self):
             s = store.load_settings()
