@@ -164,6 +164,85 @@ def test_настройки_не_теряются_при_переносе(env, s
     assert abs(store.load_settings()["temperature"] - 0.42) < 1e-9, body
 
 
+_PLUGIN = """TOOL = {
+    "name": "backup_probe",
+    "description": "пробный плагин для теста бэкапа",
+}
+
+
+def run(args, ctx):
+    return "ок"
+"""
+
+
+def _make_plugin(env, name, text):
+    pdir = Path(env.services["plugins_dir"])
+    pdir.mkdir(parents=True, exist_ok=True)
+    p = pdir / name
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+def test_плагин_переживает_круг_бэкапа(env, store, seeded):
+    """
+    Плагины пользователь редактирует руками и нигде, кроме папки plugins/,
+    они не живут. Перенос на другую машину через бэкап обязан уносить их —
+    и бэкенд должен узнавать развёрнутый плагин без рестарта.
+    """
+    _make_plugin(env, "backup_probe.py", _PLUGIN)
+    code, blob = _get_bytes(env, "/api/backup")
+    assert code == 200
+    Path(env.services["plugins_dir"], "backup_probe.py").unlink()
+    assert not list(Path(env.services["plugins_dir"]).glob("*.py"))
+
+    code, body = _post_blob(env, "/api/restore", blob, confirm="restore")
+    assert code == 200, body
+    data = json.loads(body)
+    assert data["plugins_restored"] == 1, data
+    p = Path(env.services["plugins_dir"], "backup_probe.py")
+    assert p.is_file(), "файл плагина не вернулся из архива"
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{env.port}/api/plugins")
+    req.add_header("Origin", f"http://127.0.0.1:{env.port}")
+    with urllib.request.urlopen(req, timeout=30) as r:
+        st = json.loads(r.read().decode("utf-8", "replace"))
+    assert "backup_probe" in [t["name"] for t in st["tools"]], st
+
+
+def test_манифест_считает_плагины(env, store, seeded):
+    _make_plugin(env, "backup_probe.py", _PLUGIN)
+    code, blob = _get_bytes(env, "/api/backup")
+    assert code == 200
+    with zipfile.ZipFile(io.BytesIO(blob)) as z:
+        assert "plugins/backup_probe.py" in z.namelist()
+        man = json.loads(z.read("manifest.json").decode("utf-8"))
+    assert man["plugins"] == 1, man
+
+
+def test_перезаписанный_плагин_остаётся_в_снимке(env, store, seeded):
+    """
+    Разворачивание перезаписывает одноимённый плагин. Локальную правку,
+    которую стёр restore, должно быть можно вернуть из предохранительного
+    каталога — иначе «откатить будет нечего» и для плагинов.
+    """
+    v1 = _PLUGIN
+    v2 = _PLUGIN.replace('"пробный плагин для теста бэкапа"',
+                         '"правка, которая должна выжить в снимке"')
+    _make_plugin(env, "backup_probe.py", v1)
+    code, blob = _get_bytes(env, "/api/backup")
+    _make_plugin(env, "backup_probe.py", v2)
+
+    code, body = _post_blob(env, "/api/restore", blob, confirm="restore")
+    assert code == 200, body
+    p = Path(env.services["plugins_dir"], "backup_probe.py")
+    assert p.read_text(encoding="utf-8") == v1, \
+        "архивный плагин не перезаписал локальный"
+    safe = Path(json.loads(body)["safety_dir"])
+    snap = safe / "plugins" / "backup_probe.py"
+    assert snap.is_file(), "снимок плагинов не сделан"
+    assert snap.read_text(encoding="utf-8") == v2
+
+
 def test_в_меню_есть_парная_кнопка(code):
     html, js = code["ui/index.html"], code["ui/app.js"]
     assert 'id="miRestore"' in html and 'id="restoreFile"' in html

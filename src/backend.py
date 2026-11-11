@@ -53,9 +53,9 @@ log = logging.getLogger("raven.backend")
 MAX_RESTORE_BYTES = 2_000_000_000   # бэкап с артефактами весит сотни мегабайт
 
 
-def build_backup_bytes(store, artifacts_root, state):
-    """ZIP-бэкап (база + настройки + артефакты + журнал) — общий для
-    маршрута /api/backup и расписания бэкапов в планировщике."""
+def build_backup_bytes(store, artifacts_root, state, plugins=None):
+    """ZIP-бэкап (база + настройки + артефакты + журнал + плагины) — общий
+    для маршрута /api/backup и расписания бэкапов в планировщике."""
     import io
     import zipfile
     buf = io.BytesIO()
@@ -71,6 +71,14 @@ def build_backup_bytes(store, artifacts_root, state):
             if p.is_file():
                 z.write(p, "artifacts/" + str(p.relative_to(artifacts_root)))
                 n_art += 1
+        n_plug = 0
+        if plugins is not None:
+            # плагины пользователь редактирует руками — терять их при
+            # переносе на другую машину нельзя; layout плоский, как
+            # ожидает plugins_mgr.scan (только *.py в корне папки)
+            for p in plugins.dir.glob("*.py"):
+                z.write(p, "plugins/" + p.name)
+                n_plug += 1
         for extra in ("tools_audit.jsonl", "capture.md"):
             p = artifacts_root.parent / extra
             if p.is_file():
@@ -81,6 +89,7 @@ def build_backup_bytes(store, artifacts_root, state):
             "created": time.strftime("%Y-%m-%d %H:%M:%S"),
             "counts": store.counts(),
             "artifacts": n_art,
+            "plugins": n_plug,
         }, ensure_ascii=False))
     return buf.getvalue()
 
@@ -1606,7 +1615,8 @@ def make_handler(ui_dir: Path, store, llama, state, services):
 
         # ---------- бэкап всего ----------
         def route_backup(self):
-            body = build_backup_bytes(store, artifacts_root, state)
+            body = build_backup_bytes(store, artifacts_root, state,
+                                      plugins=plugins)
             stamp = time.strftime("%Y%m%d_%H%M")
             return self._send(200, body, "application/zip", {
                 "Content-Disposition": _content_disposition(
@@ -1717,13 +1727,32 @@ def make_handler(ui_dir: Path, store, llama, state, services):
                     if src_extra.is_file():
                         shutil.copy2(src_extra, artifacts_root.parent / extra)
 
+                plug = 0
+                src_plug = stage / "plugins"
+                if src_plug.is_dir():
+                    # мердж перезапишет текущие плагины — снимем их в
+                    # предохранительный каталог, как базу и настройки
+                    if plugins.dir.is_dir():
+                        (safe / "plugins").mkdir(parents=True, exist_ok=True)
+                        for p in plugins.dir.glob("*.py"):
+                            shutil.copy2(p, safe / "plugins" / p.name)
+                    plugins.dir.mkdir(parents=True, exist_ok=True)
+                    for p in src_plug.iterdir():
+                        if not p.is_file():
+                            continue
+                        shutil.copy2(p, plugins.dir / p.name)
+                        plug += 1
+                    if plug:
+                        plugins.scan(force=True)
+
                 log.info("восстановление из бэкапа готово: снимок в %s, "
-                         "артефактов %s", safe.name, arts)
+                         "артефактов %s, плагинов %s", safe.name, arts, plug)
                 return self._json({
                     "ok": True,
                     "manifest": manifest,
                     "counts": store.counts(),
                     "artifacts_restored": arts,
+                    "plugins_restored": plug,
                     "safety_dir": str(safe),
                 })
             except zipfile.BadZipFile:
@@ -2096,7 +2125,8 @@ def make_handler(ui_dir: Path, store, llama, state, services):
             try:
                 dav, _s, keep = self._webdav_from_settings()
                 done, removed = dav.upload_backup(
-                    name, build_backup_bytes(store, artifacts_root, state),
+                    name, build_backup_bytes(store, artifacts_root, state,
+                                             plugins=plugins),
                     keep)
             except webdav_mod.WebDavError as e:
                 return self._json({"ok": False, "error": str(e)}, 400)
@@ -2944,6 +2974,9 @@ def serve(ui_dir: Path, store, llama, state, data_dir: Path, base_dir: Path,
             scheduler_mod.windows_toast(title, text)
 
     artifacts_root_serve = Path(data_dir) / "artifacts"
+    # единый реестр плагинов: его же получают планировщик (бэкап) и
+    # make_handler (маршруты) — пересканирование видно всем
+    plugins_serve = plugins_mgr.Plugins(Path(data_dir).parent / "plugins")
 
 
     # ---- миссии: полноценный агентный ход по расписанию ----
@@ -3029,7 +3062,7 @@ def serve(ui_dir: Path, store, llama, state, data_dir: Path, base_dir: Path,
         notify=alert_owner,
         data_dir=Path(data_dir),
         backup_build=lambda: build_backup_bytes(store, artifacts_root_serve,
-                                                state),
+                                                state, plugins=plugins_serve),
         compose_day_summary=compose_day_summary,
         check_missions=check_missions)
 
@@ -3060,7 +3093,7 @@ def serve(ui_dir: Path, store, llama, state, data_dir: Path, base_dir: Path,
         "musicgen": musicgen_mod.MusicGen(Path(data_dir).parent / "musicgen"),
         "triposr": triposr_mod.TripoSR(Path(data_dir).parent / "triposr"),
         "attachments": Path(data_dir) / "attachments",
-        "plugins_dir": Path(data_dir).parent / "plugins",
+        "plugins": plugins_serve,
         "stt": STT(Path(data_dir).parent / "whisper-models"),
         "knowledge": knowledge,
         "vision": vision,
