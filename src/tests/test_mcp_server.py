@@ -171,3 +171,34 @@ def test_смоук_скрипт_проходит_против_живого_бэ
     assert r.returncode == 0, (r.returncode, out, r.stderr.decode("utf-8", "replace"))
     assert "MCP OK" in out, out
     assert "42" in out, "tools/call в смоуке не дошёл до калькулятора"
+
+
+def test_смоук_из_layout_сборки_находит_настройки_и_dpapi(env, store, tmp_path):
+    """_internal/tools + _internal/secretbox.py — самодостаточный smoke в exe."""
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    import secretbox
+
+    store.save_settings({"platform_key": "test-key-123"})
+    src = Path(__file__).resolve().parents[1]
+    bundle = tmp_path / "app"
+    tools_dir = bundle / "_internal" / "tools"
+    tools_dir.mkdir(parents=True)
+    shutil.copy2(src / "tools" / "mcp_smoke.py", tools_dir / "mcp_smoke.py")
+    shutil.copy2(src / "secretbox.py", bundle / "_internal" / "secretbox.py")
+    (bundle / "data").mkdir()
+    protected = secretbox.protect_value("test-key-123")
+    (bundle / "data" / "settings.json").write_text(
+        json.dumps({"platform_key": protected}), encoding="utf-8")
+
+    r = subprocess.run(
+        [sys.executable, str(tools_dir / "mcp_smoke.py"),
+         "--url", f"http://127.0.0.1:{env.port}"],
+        capture_output=True, timeout=60,
+        env=dict(os.environ, PYTHONIOENCODING="cp1252"))
+    out = r.stdout.decode("utf-8", "replace")
+    assert r.returncode == 0, (r.returncode, out, r.stderr.decode("utf-8", "replace"))
+    assert "MCP OK" in out and "42" in out, out

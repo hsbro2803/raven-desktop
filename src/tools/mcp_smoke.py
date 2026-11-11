@@ -23,6 +23,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SETTINGS = ROOT / "app" / "data" / "settings.json"
+if not SETTINGS.is_file() and (ROOT / "data" / "settings.json").is_file():
+    # В бандле script лежит в app/_internal/tools, поэтому корень — сам app.
+    SETTINGS = ROOT / "data" / "settings.json"
 CALC = {"name": "calculate", "arguments": {"expression": "2+2*20"}}
 
 
