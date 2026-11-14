@@ -66,12 +66,15 @@ def main():
             chat_rows.append({"messages": msgs})
     ds = Dataset.from_list(chat_rows)
 
+    # волна 24 (14.11): bnb 0.50.2 (cp314) падал на этом CPU illegal
+    # instruction — откат к 0.49.0; torchao-вариант не подошёл (peft-матрица:
+    # int4-тренировка не поддержана). Комбо GGUF+квантизация в transformers
+    # 5.x запрещено — база с HuggingFace (--base).
     bnb = BitsAndBytesConfig(
         load_in_4bit=True,
         bnb_4bit_quant_type="nf4",
-        bnb_4bit_compute_dtype=torch.float16,
+        bnb_4bit_compute_dtype=torch.bfloat16,
         bnb_4bit_use_double_quant=True,
-        llm_int8_enable_fp32_cpu_offload=True,
     )
     if args.gguf:
         from pathlib import Path as _P
@@ -81,7 +84,7 @@ def main():
         print(f"База из локального GGUF: {gguf_name} (в {model_dir})")
         tok = AutoTokenizer.from_pretrained(model_dir, gguf_file=gguf_name)
         model = AutoModelForCausalLM.from_pretrained(
-            model_dir, gguf_file=gguf_name, quantization_config=bnb,
+            model_dir, gguf_file=gguf_name, quantization_config=quant,
             device_map="auto", torch_dtype=torch.float16,
             trust_remote_code=True,
         )
@@ -89,11 +92,7 @@ def main():
         tok = AutoTokenizer.from_pretrained(args.base)
         model = AutoModelForCausalLM.from_pretrained(
             args.base, quantization_config=bnb, device_map="auto",
-            torch_dtype=torch.float16, trust_remote_code=True,
-        )
-        model = AutoModelForCausalLM.from_pretrained(
-            args.base, quantization_config=bnb, device_map="auto",
-            torch_dtype=torch.float16, trust_remote_code=True,
+            dtype=torch.bfloat16, trust_remote_code=True,
         )
     model = prepare_model_for_kbit_training(model)
     model = get_peft_model(model, LoraConfig(
