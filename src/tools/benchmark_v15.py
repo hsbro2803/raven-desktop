@@ -148,9 +148,23 @@ def main():
     ap.add_argument("--fresh", action="store_true",
                     help="внешний контрольный набор (50 свежих вопросов) "
                          "вместо пар датасета — честная метрика для гейта")
+    ap.add_argument("--v16", action="store_true",
+                    help="контрольный набор v16 — вопросы из РЕАЛЬНЫХ "
+                         "чатов владельца (control_set_v16); композит v16 "
+                         "сравнивается только до/после обучения")
     args = ap.parse_args()
 
-    if args.fresh:
+    if args.v16:
+        import control_set_v16 as cs16
+        probes_all, overlap = cs16.fresh_check()
+        print(f"[v16] проб: {len(probes_all)} | перекрытие с датасетом "
+              f"(раскрыто, не выброшено): {len(overlap)}", flush=True)
+        probes = [(p, p) for p in probes_all]
+        scorer = cs16.score_control
+        summarizer = cs16.summarize
+        prefix = "bench_v16"
+        default_limit = len(probes_all)
+    elif args.fresh:
         import control_set_v15 as cs
         clean, conflicts = cs.fresh_check()
         if conflicts:
